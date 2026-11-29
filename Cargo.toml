@@ -1,6 +1,6 @@
 [package]
 name = "pixpixpix"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "Fast keyboard-first image and video viewer for Linux and macOS"
 license = "MIT"
@@ -53,7 +53,7 @@ jiff = "1.0"
 kamadak-exif = "0.6"
 libloading = "0.9"
 md5 = "0.8"
-notify = "8.2"
+notify = "9.0"
 png = "0.18"
 serde = { version = "1.0", features = ["derive"] }
 skrifa = { version = "0.50", default-features = false, features = ["std"] }
