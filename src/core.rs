@@ -600,6 +600,8 @@ pub enum Command {
         path: Option<PathBuf>,
     },
     SetFullscreen(bool),
+    /// Keep the screen awake from now on, or let it sleep again.
+    StayAwake(bool),
     Quit,
 }
 
@@ -1883,6 +1885,8 @@ pub struct Core {
     slides: Slides,
     /// `?` showed the keys of what shows alone; hidden again on every start.
     show_keys: bool,
+    /// The screen was asked to stay awake.
+    awake: bool,
 }
 
 /// The video of the main area.
@@ -2094,6 +2098,7 @@ impl Core {
             show: None,
             slides: Slides::default(),
             show_keys: false,
+            awake: false,
         };
         (core, commands)
     }
@@ -2123,6 +2128,7 @@ impl Core {
         commands.extend(self.sync_motion());
         commands.extend(self.sync_video());
         commands.extend(self.sync_show());
+        commands.extend(self.sync_awake());
         commands.extend(self.sync_info());
         self.publish();
         commands
@@ -2865,6 +2871,21 @@ impl Core {
             return self.leave_show();
         }
         Vec::new()
+    }
+
+    /// The screen stays awake while the film of movie mode plays or the
+    /// slideshow runs; paused, it may sleep.
+    fn sync_awake(&mut self) -> Vec<Command> {
+        let wanted = match self.show {
+            Some(ShowKind::Film) => self.video.as_ref().is_some_and(|v| v.started && v.playing),
+            Some(ShowKind::Slides) => !self.slides.paused,
+            None => false,
+        };
+        if wanted == self.awake {
+            return Vec::new();
+        }
+        self.awake = wanted;
+        vec![Command::StayAwake(wanted)]
     }
 
     /// The keys of the slideshow; every other key does nothing there.

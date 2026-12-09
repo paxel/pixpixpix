@@ -3,6 +3,7 @@
 pub mod annotate;
 pub mod app;
 pub mod associations;
+pub mod awake;
 pub mod clipboard;
 pub mod core;
 pub mod decode;
