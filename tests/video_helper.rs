@@ -155,10 +155,16 @@ fn paused(name: &str) -> Result<Option<Paused>, String> {
         // The test may be over already.
         let _ = sender.send(report);
     });
-    match reports.recv_timeout(WAIT) {
-        Ok(Report::Frame(image, _)) => Ok(Some((playback, reports, image))),
-        Ok(Report::Failed(message)) if message.starts_with("Videos need libmpv") => Ok(None),
-        other => Err(format!("{other:?}")),
+    loop {
+        match reports.recv_timeout(WAIT) {
+            // The length is told as soon as it is known, before the frame.
+            Ok(Report::Length(_)) => {}
+            Ok(Report::Frame(image, _)) => return Ok(Some((playback, reports, image))),
+            Ok(Report::Failed(message)) if message.starts_with("Videos need libmpv") => {
+                return Ok(None);
+            }
+            other => return Err(format!("{other:?}")),
+        }
     }
 }
 
@@ -174,6 +180,7 @@ fn step(
     loop {
         match reports.recv_timeout(WAIT) {
             Ok(Report::Frame(image, position)) => last = Some((image, position)),
+            Ok(Report::Length(_)) => {}
             Ok(Report::Seeked) => return last.ok_or(Report::Seeked),
             Ok(other) => return Err(other),
             Err(_) => return Err(Report::Failed("timed out".to_owned())),
@@ -252,10 +259,13 @@ fn a_jump_past_the_end_while_playing_pauses_on_the_last_frame() {
             let _ = sender.send(report);
         },
     );
-    match reports.recv_timeout(WAIT) {
-        Ok(Report::Frame(..)) => {}
-        Ok(Report::Failed(message)) if message.starts_with("Videos need libmpv") => return,
-        other => panic!("{other:?}"),
+    loop {
+        match reports.recv_timeout(WAIT) {
+            Ok(Report::Length(_)) => {}
+            Ok(Report::Frame(..)) => break,
+            Ok(Report::Failed(message)) if message.starts_with("Videos need libmpv") => return,
+            other => panic!("{other:?}"),
+        }
     }
     playback.seek(VideoStep::Seconds(10));
     let mut seen = Vec::new();
@@ -276,7 +286,7 @@ fn a_jump_past_the_end_while_playing_pauses_on_the_last_frame() {
 fn next_note(reports: &Receiver<Report>) -> Result<String, Report> {
     loop {
         match reports.recv_timeout(WAIT) {
-            Ok(Report::Frame(..)) => {}
+            Ok(Report::Frame(..) | Report::Length(_)) => {}
             Ok(Report::Note(text)) => return Ok(text),
             Ok(other) => return Err(other),
             Err(_) => return Err(Report::Failed("timed out".to_owned())),
