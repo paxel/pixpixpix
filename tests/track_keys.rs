@@ -123,3 +123,25 @@ fn the_key_line_lists_the_audio_key_on_a_video() {
     press(&mut core, Key::Right);
     assert!(!has(&core));
 }
+
+#[test]
+fn the_subtitle_key_asks_for_the_next_subtitles() {
+    let mut core = browsing();
+    assert_eq!(
+        press(&mut core, Key::J).last(),
+        Some(&Command::NextTrack(Kind::Subtitles))
+    );
+    assert_eq!(
+        press(&mut core, Key::J),
+        [Command::NextTrack(Kind::Subtitles)]
+    );
+    told(&mut core, "a.mkv", "Subtitles off");
+    assert_eq!(note(&core), Some("Subtitles off"));
+    assert!(
+        core.view()
+            .key_line
+            .keys
+            .iter()
+            .any(|k| k.keys == "J" && k.action == "subtitles")
+    );
+}

@@ -943,7 +943,7 @@ const MOTION_KEYS: KeyHint = KeyHint {
 
 /// Image view keys of a video, listed after the first; they say what a press
 /// does now.
-fn video_keys(video: &Video) -> [KeyHint; 6] {
+fn video_keys(video: &Video) -> [KeyHint; 7] {
     [
         KeyHint {
             keys: "Space",
@@ -972,6 +972,10 @@ fn video_keys(video: &Video) -> [KeyHint; 6] {
         KeyHint {
             keys: "A",
             action: "audio track",
+        },
+        KeyHint {
+            keys: "J",
+            action: "subtitles",
         },
     ]
 }
@@ -3541,6 +3545,7 @@ impl Core {
             Key::Space => self.toggle_play(),
             Key::M => self.toggle_mute(),
             Key::A => self.next_track(Kind::Audio),
+            Key::J => self.next_track(Kind::Subtitles),
             _ => Vec::new(),
         }
     }

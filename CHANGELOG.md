@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 - `A` takes the next audio track of a video and names it ([pix-152](https://github.com/paxel/pixpixpix/issues/152)).
+- `J` goes through the subtitles of a video and off; subtitle files named like the video are among them ([pix-153](https://github.com/paxel/pixpixpix/issues/153)).
 
 ### Internal
 - notify 8.2.2 → 9.0.0, skrifa 0.49 → 0.50.0 ([pix-147](https://github.com/paxel/pixpixpix/issues/150)).
