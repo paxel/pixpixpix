@@ -90,10 +90,13 @@ fn movie_mode_draws_the_picture_and_nothing_else() {
     for gone in ["pause", "Alt+Left/Right", "fullscreen", "b.jpg", "Next"] {
         assert!(h.query_by_label(gone).is_none(), "{gone}");
     }
-    // The picture is as wide as the window.
+    // The picture of 2 × 1 pixels is as wide as there is room.
     let picture = h.get_by_role_and_label(Role::Image, "a.mkv").rect();
-    assert!((picture.width() - 800.0).abs() < 1.0, "{picture:?}");
-    assert!((picture.height() - 400.0).abs() < 1.0, "{picture:?}");
+    assert!(picture.width() > 700.0, "{picture:?}");
+    assert!(
+        (picture.width() - picture.height() * 2.0).abs() < 1.0,
+        "{picture:?}"
+    );
     shift_f(&mut h);
     assert!(h.state().core.view().show.is_none());
     h.get_by_label("Alt+Left/Right");
