@@ -44,10 +44,16 @@ fn what_is_no_track_list_holds_no_track() {
         "[{\"type\":\"audio\"}]",
         "[{\"id\":1.5,\"type\":\"audio\"}]",
         "\"{\"",
-        "[{\"id\":1,\"type\":\"audio\",\"title\":\"open",
     ] {
         assert_eq!(tracks::parse(text), [], "{text}");
     }
+}
+
+#[test]
+fn a_list_cut_off_is_read_as_far_as_it_goes() {
+    let tracks = tracks::parse("[{\"id\":1,\"type\":\"audio\",\"title\":\"open");
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks.first().unwrap().title.as_deref(), Some("open"));
 }
 
 #[test]
