@@ -9,12 +9,13 @@ use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::core::VideoStep;
 use crate::decode::DecodedImage;
 use crate::grabber;
 use crate::helper::{self, Reader, Writer};
+use crate::metadata::Field;
 use crate::mpv::{self, Mpv, Player, PlayerEvent};
 use crate::rotate::Rotation;
 use crate::tracks::{self, Kind, Track};
@@ -167,6 +168,151 @@ pub fn grab_here(path: &Path, cancel: &AtomicBool) -> Option<Result<DecodedImage
         }
         if let Err(RecvTimeoutError::Disconnected) = woken.recv_timeout(POLL) {
             return Some(Err("mpv stopped".to_owned()));
+        }
+    }
+}
+
+/// How long the length and the tracks of a video are waited for.
+const INFO_WAIT: Duration = Duration::from_secs(5);
+
+/// What the metadata view shows of the video at `path` below its file
+/// fields: length, picture and tracks, read by a helper process. Nothing
+/// without libmpv or for a file it cannot read.
+pub fn info(path: &Path) -> Vec<Field> {
+    helper::command(helper::INFO)
+        .map(|command| info_with(command, path))
+        .unwrap_or_default()
+}
+
+/// [`info`] with `command` as the helper.
+pub fn info_with(command: Command, path: &Path) -> Vec<Field> {
+    let read = || {
+        let mut child = helper::spawn(command).ok()?;
+        let (mut stdin, mut stdout) = (child.stdin.take()?, child.stdout.take()?);
+        let asked = helper::write_message(&mut stdin, helper::path_bytes(path));
+        // The helper has all it gets.
+        drop(stdin);
+        let answer = asked
+            .ok()
+            .and_then(|()| helper::read_message(&mut stdout).ok().flatten());
+        drop(stdout);
+        // The helper is done or broken; either way it is not left behind.
+        let _ = child.kill();
+        let _ = child.wait();
+        answer
+    };
+    let Some(answer) = read() else {
+        return Vec::new();
+    };
+    let mut reader = Reader::new(&answer);
+    let (Some(INFO), Some(length)) = (reader.u8(), reader.u64()) else {
+        return Vec::new();
+    };
+    let length = (length != u64::MAX).then(|| Duration::from_nanos(length));
+    let tracks = tracks::parse(&String::from_utf8_lossy(reader.rest()));
+    info_fields(length, &tracks)
+}
+
+/// The fields of a video of `length` with `tracks`: what is unknown is left
+/// out.
+pub fn info_fields(length: Option<Duration>, tracks: &[Track]) -> Vec<Field> {
+    let mut fields = Vec::new();
+    let mut add = |label, value| fields.push(Field { label, value });
+    if let Some(length) = length {
+        add("Length", clock(length, length >= HOUR));
+    }
+    if let Some(picture) = tracks.iter().find(|t| t.kind == Kind::Video) {
+        if let Some((width, height)) = picture.size {
+            add("Picture", format!("{width} × {height}"));
+        }
+        if let Some(fps) = picture.fps {
+            let rate = format!("{fps:.3}");
+            let rate = rate.trim_end_matches('0').trim_end_matches('.');
+            add("Frame rate", format!("{rate} fps"));
+        }
+        if let Some(codec) = &picture.codec {
+            add("Video", codec.clone());
+        }
+    }
+    for (label, kind) in [("Audio", Kind::Audio), ("Subtitles", Kind::Subtitles)] {
+        for track in tracks.iter().filter(|t| t.kind == kind) {
+            add(label, tracks::label(track));
+        }
+    }
+    fields
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// The tag of the one message an info helper sends.
+const INFO: u8 = 0;
+
+/// A time in a video as `1:58:00`, or as `42:10` without `hours`.
+pub fn clock(time: Duration, hours: bool) -> String {
+    let seconds = time.as_secs();
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{}:{s:02}", seconds / 60)
+    }
+}
+
+/// The helper's side of [`info`]: answers the path it is sent with the
+/// length of the video in nanoseconds, `u64::MAX` when unknown, and mpv's
+/// track list. A video that cannot be read gets no answer.
+pub fn serve_info() -> ExitCode {
+    let mut stdin = std::io::stdin();
+    let Ok(Some(path)) = helper::read_message(&mut stdin) else {
+        return ExitCode::FAILURE;
+    };
+    let Ok((length, tracks)) = probe(&helper::path_from(&path)) else {
+        return ExitCode::FAILURE;
+    };
+    let nanos = length.map_or(u64::MAX, |l| {
+        u64::try_from(l.as_nanos()).unwrap_or(u64::MAX)
+    });
+    let answer = Writer::new(INFO).u64(nanos).rest(tracks.as_bytes());
+    match helper::write_message(&mut std::io::stdout().lock(), &answer) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+/// The length and the track list of the video at `path`, as far as mpv
+/// tells them within [`INFO_WAIT`].
+fn probe(path: &Path) -> Result<(Option<Duration>, String), String> {
+    let (wakeup, woken) = channel();
+    let options = [
+        ("pause", "yes"),
+        ("aid", "no"),
+        ("osd-level", "0"),
+        ("video-rotate", "no"),
+    ];
+    let player = mpv()?.player(&options, wakeup)?;
+    player.load_file(path)?;
+    let (mut length, mut tracks) = (None, String::new());
+    let until = Instant::now().checked_add(INFO_WAIT);
+    loop {
+        let mut loaded = false;
+        while let Some(event) = player.next_event() {
+            match event {
+                PlayerEvent::Duration(known) => length = known.or(length),
+                // The list empties once the file ends.
+                PlayerEvent::Tracks(list) if !tracks::parse(&list).is_empty() => tracks = list,
+                PlayerEvent::Restarted => loaded = true,
+                PlayerEvent::Ended(Some(message)) => return Err(message),
+                PlayerEvent::Ended(None) => loaded = true,
+                _ => {}
+            }
+        }
+        let late = until.is_none_or(|until| Instant::now() >= until);
+        if loaded || late || (length.is_some() && !tracks.is_empty()) {
+            return Ok((length, tracks));
+        }
+        match woken.recv_timeout(POLL) {
+            Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err("mpv stopped".to_owned()),
         }
     }
 }

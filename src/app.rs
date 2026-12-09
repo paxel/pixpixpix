@@ -17,7 +17,7 @@ use crate::decode::DecodedImage;
 use crate::geometry::{self, Geometry};
 use crate::helper;
 use crate::rotate::Rotation;
-use crate::video::{Playback, Report};
+use crate::video::{self, Playback, Report};
 use crate::{
     annotate, decode, external, folder, launcher, metadata, motion, rotate, settings, startup,
     thumbnails, trash, ui, watch,
@@ -548,7 +548,12 @@ impl Worker {
             Command::ReadMetadata(path) => {
                 let path = path.clone();
                 self.run(move || {
-                    let result = metadata::read(&path);
+                    let mut result = metadata::read(&path);
+                    if let Ok(read) = &mut result
+                        && folder::is_video(&path)
+                    {
+                        read.file.extend(video::info(&path));
+                    }
                     Some(Event::MetadataRead { path, result })
                 });
             }
