@@ -20,8 +20,15 @@ fn p(name: &str) -> PathBuf {
     PathBuf::from(format!("/p/{name}"))
 }
 
+/// The commands without what they say about the screen staying awake;
+/// `tests/awake.rs` has that.
+fn rest(mut commands: Vec<Command>) -> Vec<Command> {
+    commands.retain(|c| !matches!(c, Command::StayAwake(_)));
+    commands
+}
+
 fn press(core: &mut Core, key: Key) -> Vec<Command> {
-    core.handle(Event::Key(KeyPress::plain(key)))
+    rest(core.handle(Event::Key(KeyPress::plain(key))))
 }
 
 fn shift(key: Key) -> KeyPress {
@@ -32,7 +39,7 @@ fn shift(key: Key) -> KeyPress {
 }
 
 fn shift_f(core: &mut Core) -> Vec<Command> {
-    core.handle(Event::Key(shift(Key::F)))
+    rest(core.handle(Event::Key(shift(Key::F))))
 }
 
 fn play_a() -> Command {
@@ -132,7 +139,7 @@ fn escape_and_shift_f_leave_and_the_film_keeps_its_state() {
     for leave in [KeyPress::plain(Key::Escape), shift(Key::F)] {
         let mut core = watching();
         assert_eq!(
-            core.handle(Event::Key(leave)),
+            rest(core.handle(Event::Key(leave))),
             [Command::SetFullscreen(false)]
         );
         assert!(!film(&core));
@@ -166,7 +173,7 @@ fn bare_arrows_seek_and_no_other_file_is_stepped_to() {
     thirty.alt = true;
     thirty.key = Key::Left;
     assert_eq!(
-        core.handle(Event::Key(thirty)),
+        rest(core.handle(Event::Key(thirty))),
         [Command::SeekVideo(VideoStep::Frames(-1))]
     );
     assert!(film(&core));
@@ -285,7 +292,7 @@ fn a_jump_past_the_end_says_that_the_film_is_paused_there() {
 fn a_film_played_to_its_end_leaves_movie_mode() {
     let mut core = watching();
     assert_eq!(
-        core.handle(Event::VideoEnded(p("a.mkv"))),
+        rest(core.handle(Event::VideoEnded(p("a.mkv")))),
         [Command::StopVideo, Command::SetFullscreen(false)]
     );
     assert!(!film(&core));
@@ -295,10 +302,10 @@ fn a_film_played_to_its_end_leaves_movie_mode() {
 #[test]
 fn a_film_that_fails_or_goes_away_leaves_movie_mode() {
     let mut core = watching();
-    let commands = core.handle(Event::VideoFailed {
+    let commands = rest(core.handle(Event::VideoFailed {
         path: p("a.mkv"),
         message: "broken".into(),
-    });
+    }));
     assert_eq!(commands.last(), Some(&Command::SetFullscreen(false)));
     assert!(!film(&core));
     assert!(

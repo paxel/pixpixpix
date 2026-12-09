@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::associations::{self, Opener};
+use crate::awake::Awake;
 use crate::clipboard::{self, Clipboard};
 use crate::core::{Command, Core, Event, Export, Region, Screen, Shape};
 use crate::decode::DecodedImage;
@@ -61,6 +62,7 @@ pub fn run() -> ExitCode {
         scan: None,
         thumbnails: HashMap::new(),
         thumbnailer: None,
+        awake: Awake::default(),
     };
     for command in &commands {
         worker.spawn(command);
@@ -140,6 +142,8 @@ struct Worker {
     copier: Option<Sender<CopyJob>>,
     /// The video playing or paused; dropping it stops it.
     playback: Option<Playback>,
+    /// Keeps the screen awake while asked to.
+    awake: Awake,
     /// Cancellation token of the running overview scan.
     scan: Option<Arc<AtomicBool>>,
     /// Sizes and cancellation tokens of the thumbnail decodes still running.
@@ -604,6 +608,7 @@ impl Worker {
                     )));
                 }
             }
+            Command::StayAwake(on) => self.awake.set(*on),
             Command::SetFullscreen(_) | Command::Quit | Command::KeepOpen => {}
         }
     }
@@ -775,6 +780,7 @@ impl App {
                 | Command::ResumeVideo
                 | Command::MuteVideo(_)
                 | Command::NextTrack(_)
+                | Command::StayAwake(_)
                 | Command::SeekVideo(_)
                 | Command::StopVideo
                 | Command::FindMotion(_)

@@ -21,15 +21,22 @@ fn p(name: &str) -> PathBuf {
     PathBuf::from(format!("/p/{name}"))
 }
 
+/// The commands without what they say about the screen staying awake;
+/// `tests/awake.rs` has that.
+fn rest(mut commands: Vec<Command>) -> Vec<Command> {
+    commands.retain(|c| !matches!(c, Command::StayAwake(_)));
+    commands
+}
+
 fn press(core: &mut Core, key: Key) -> Vec<Command> {
-    core.handle(Event::Key(KeyPress::plain(key)))
+    rest(core.handle(Event::Key(KeyPress::plain(key))))
 }
 
 fn shift_f(core: &mut Core) -> Vec<Command> {
-    core.handle(Event::Key(KeyPress {
+    rest(core.handle(Event::Key(KeyPress {
         shift: true,
         ..KeyPress::plain(Key::F)
-    }))
+    })))
 }
 
 fn decoded(core: &mut Core, name: &str, value: u8) -> Vec<Command> {
@@ -304,7 +311,7 @@ fn escape_and_shift_f_leave_on_the_photo_shown() {
             ..KeyPress::plain(if shift { Key::F } else { Key::Escape })
         };
         assert_eq!(
-            core.handle(Event::Key(leave)),
+            rest(core.handle(Event::Key(leave))),
             [Command::SetFullscreen(false)]
         );
         assert!(core.view().show.is_none());

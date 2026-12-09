@@ -82,10 +82,7 @@ fn movie_mode_draws_the_picture_and_nothing_else() {
     h.get_by_label("Alt+Left/Right");
     shift_f(&mut h);
     assert!(h.state().core.view().show.is_some());
-    assert_eq!(
-        h.state().commands.last(),
-        Some(&Command::SetFullscreen(true))
-    );
+    assert!(h.state().commands.contains(&Command::SetFullscreen(true)));
     h.get_by_role_and_label(Role::Image, "a.mkv");
     for gone in ["pause", "Alt+Left/Right", "fullscreen", "b.jpg", "Next"] {
         assert!(h.query_by_label(gone).is_none(), "{gone}");
