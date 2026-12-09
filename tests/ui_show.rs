@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pixpixpix::core::{Command, Core, Event, Key, KeyPress};
 use pixpixpix::decode::DecodedImage;
 use pixpixpix::ui;
@@ -266,8 +266,10 @@ fn the_times_of_the_slideshow_are_set_on_the_settings_screen() {
     h.key_press(egui::Key::S);
     h.run();
     h.get_by_label("Slideshow");
-    h.get_by_label("Seconds per photo");
-    h.get_by_label("Seconds of blend");
+    let stay = h.get_by_role_and_label(Role::Slider, "Seconds per photo");
+    assert_eq!(stay.accesskit_node().numeric_value(), Some(5.0));
+    let blend = h.get_by_role_and_label(Role::Slider, "Seconds of blend");
+    assert_eq!(blend.accesskit_node().numeric_value(), Some(1.0));
 }
 
 #[test]
