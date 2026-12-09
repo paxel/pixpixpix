@@ -1085,6 +1085,78 @@ const BAND_KEYS: &[KeyHint] = &[
     },
 ];
 
+/// What `Esc` and `?` do in movie mode and the slideshow, listed last.
+const SHOW_KEYS: [KeyHint; 2] = [
+    KeyHint {
+        keys: "?",
+        action: "hide keys",
+    },
+    KeyHint {
+        keys: "Esc",
+        action: "leave",
+    },
+];
+
+/// The keys of movie mode; they say what a press does now.
+fn film_keys(playing: bool, muted: bool) -> Vec<KeyHint> {
+    let mut keys = vec![
+        KeyHint {
+            keys: "Space",
+            action: if playing { "pause" } else { "play" },
+        },
+        KeyHint {
+            keys: "M",
+            action: if muted { "unmute" } else { "mute" },
+        },
+        KeyHint {
+            keys: "Left/Right",
+            action: "10 s",
+        },
+        KeyHint {
+            keys: if cfg!(target_os = "macos") {
+                "Cmd+Left/Right"
+            } else {
+                "Ctrl+Left/Right"
+            },
+            action: "30 s",
+        },
+        KeyHint {
+            keys: "Alt+Left/Right",
+            action: "frame",
+        },
+        KeyHint {
+            keys: "Shift+G",
+            action: "jump to time",
+        },
+        KeyHint {
+            keys: "A",
+            action: "audio track",
+        },
+        KeyHint {
+            keys: "J",
+            action: "subtitles",
+        },
+    ];
+    keys.extend(SHOW_KEYS);
+    keys
+}
+
+/// The keys of the slideshow; they say what a press does now.
+fn slides_keys(paused: bool) -> Vec<KeyHint> {
+    let mut keys = vec![
+        KeyHint {
+            keys: "Space",
+            action: if paused { "go on" } else { "pause" },
+        },
+        KeyHint {
+            keys: "Left/Right",
+            action: "previous/next",
+        },
+    ];
+    keys.extend(SHOW_KEYS);
+    keys
+}
+
 /// Band keys while the dir column is open.
 const BAND_TAB_TO_COLUMN: KeyHint = KeyHint {
     keys: "Tab",
@@ -1483,6 +1555,8 @@ struct Slides {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShowView {
     pub kind: ShowKind,
+    /// `?` shows the key line with the keys of the mode.
+    pub keys: bool,
 }
 
 /// Which of the images of a multi-image file is shown.
@@ -1807,6 +1881,8 @@ pub struct Core {
     show: Option<ShowKind>,
     /// The slideshow, while it is what shows alone.
     slides: Slides,
+    /// `?` showed the keys of what shows alone; hidden again on every start.
+    show_keys: bool,
 }
 
 /// The video of the main area.
@@ -2017,6 +2093,7 @@ impl Core {
             notes: 0,
             show: None,
             slides: Slides::default(),
+            show_keys: false,
         };
         (core, commands)
     }
@@ -2368,7 +2445,10 @@ impl Core {
             _ => None,
         };
         self.view.motion = shown.and_then(|path| self.motion_kind(path));
-        self.view.show = self.show.map(|kind| ShowView { kind });
+        self.view.show = self.show.map(|kind| ShowView {
+            kind,
+            keys: self.show_keys,
+        });
         // The field goes with its video.
         if !self.jumpable() {
             self.view.jump = None;
@@ -2464,6 +2544,17 @@ impl Core {
         keys.retain(|k| *k != HIDE_HINTS_KEY);
         if hideable {
             keys.push(HIDE_HINTS_KEY);
+        }
+        // What shows alone has its own keys, whatever the image view lists.
+        match self.show {
+            Some(ShowKind::Film) => {
+                let (playing, muted) = (self.video.as_ref().is_some_and(|v| v.playing), self.muted);
+                self.view.key_line.keys = film_keys(playing, muted);
+            }
+            Some(ShowKind::Slides) => {
+                self.view.key_line.keys = slides_keys(self.slides.paused);
+            }
+            None => {}
         }
         self.publish_edits();
         self.publish_info();
@@ -2743,6 +2834,9 @@ impl Core {
         if self.show.is_none() {
             self.show = Some(ShowKind::Film);
         }
+        self.show_keys = false;
+        // The keys go to the picture, and are the image view's again after.
+        self.set_focus(Focus::Image);
         if !self.view.fullscreen {
             commands.push(Command::SetFullscreen(true));
         }
@@ -2787,6 +2881,10 @@ impl Core {
                 if self.slides.paused {
                     self.slides.before = None;
                 }
+                Vec::new()
+            }
+            (Key::Question, false) => {
+                self.show_keys = !self.show_keys;
                 Vec::new()
             }
             (Key::Left | Key::Right, false) => {
@@ -2898,6 +2996,10 @@ impl Core {
             (Key::J, false) => self.next_track(Kind::Subtitles),
             (Key::G, false) if key.shift => {
                 self.open_jump();
+                Vec::new()
+            }
+            (Key::Question, false) => {
+                self.show_keys = !self.show_keys;
                 Vec::new()
             }
             (Key::Left | Key::Right, _) => {

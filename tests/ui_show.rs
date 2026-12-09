@@ -269,3 +269,28 @@ fn the_times_of_the_slideshow_are_set_on_the_settings_screen() {
     h.get_by_label("Seconds per photo");
     h.get_by_label("Seconds of blend");
 }
+
+#[test]
+fn the_question_mark_shows_the_keys_of_the_mode_below_the_picture() {
+    let mut h = harness(browsing());
+    h.run();
+    shift_f(&mut h);
+    assert!(h.query_by_label("leave").is_none());
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Questionmark);
+    h.run();
+    for shown in [
+        "pause",
+        "10 s",
+        "jump to time",
+        "subtitles",
+        "hide keys",
+        "leave",
+    ] {
+        h.get_by_label(shown);
+    }
+    h.get_by_role_and_label(Role::Image, "a.mkv");
+    // A hint is a key: clicking it presses it.
+    h.get_by_label("Esc").click();
+    h.run();
+    assert!(h.state().core.view().show.is_none());
+}

@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Movie mode: `Shift+F` plays a video alone on the whole screen; `Left`/`Right` seek, `Esc` leaves ([pix-155](https://github.com/paxel/pixpixpix/issues/155)).
 - `Shift+G` and the button "Jump to…" take a video to a typed time such as `2:23:10` ([pix-156](https://github.com/paxel/pixpixpix/issues/156)).
 - Slideshow: `Shift+F` on a photo shows the photos of its folder one after the other, blending and repeating; how long a photo stays and how long the blend takes are settings ([pix-157](https://github.com/paxel/pixpixpix/issues/157)).
+- `?` shows the keys of movie mode and the slideshow below the picture ([pix-158](https://github.com/paxel/pixpixpix/issues/158)).
 
 ### Internal
 - notify 8.2.2 → 9.0.0, skrifa 0.49 → 0.50.0 ([pix-147](https://github.com/paxel/pixpixpix/issues/150)).

@@ -351,6 +351,20 @@ const NOTE_FADE: f64 = 0.5;
 /// Movie mode: the picture alone on black, as large as the screen allows,
 /// and the note of the last key over it for a moment.
 fn show_alone(ui: &mut egui::Ui, view: &View, textures: &mut Textures, events: &mut Vec<Event>) {
+    if view.show.is_some_and(|show| show.keys) {
+        egui::Panel::bottom("show_keys")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(BACKGROUND).inner_margin(6.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (index, hint) in view.key_line.keys.iter().enumerate() {
+                        show_hint(ui, index, hint, events);
+                        ui.add_space(12.0);
+                    }
+                });
+            });
+    }
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(Color32::BLACK))
         .show(ui, |ui| {
