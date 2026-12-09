@@ -12,6 +12,7 @@ use crate::metadata::{Metadata, Strip};
 use crate::rotate::Rotation;
 use crate::settings::Settings;
 use crate::startup::NoFile;
+use crate::tracks::Kind;
 use crate::{associations, folder};
 
 mod edits;
@@ -74,6 +75,8 @@ pub enum Key {
     Question,
     U,
     T,
+    A,
+    J,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,6 +297,11 @@ pub enum Event {
     VideoSeeked(PathBuf),
     /// A jump past the end paused the video at the path on its last frame.
     VideoPaused(PathBuf),
+    /// The video at the path took another track; the text names it.
+    VideoNote {
+        path: PathBuf,
+        text: String,
+    },
     /// The file a [`Command::FindMotion`] looked at is a Motion Photo; other
     /// files are not reported.
     MotionPhoto(PathBuf),
@@ -507,6 +515,8 @@ pub enum Command {
     ResumeVideo,
     /// Mute the playing video, or turn its sound back on.
     MuteVideo(bool),
+    /// Play the next track of the kind, answered by [`Event::VideoNote`].
+    NextTrack(Kind),
     /// The video player is no longer needed; it reports nothing more.
     StopVideo,
     /// Find out whether the JPEG is a Motion Photo, answered by
@@ -692,6 +702,8 @@ fn key_named(name: &str) -> Option<Key> {
         "?" => Key::Question,
         "U" => Key::U,
         "T" => Key::T,
+        "A" => Key::A,
+        "J" => Key::J,
         _ => return None,
     })
 }
@@ -931,7 +943,7 @@ const MOTION_KEYS: KeyHint = KeyHint {
 
 /// Image view keys of a video, listed after the first; they say what a press
 /// does now.
-fn video_keys(video: &Video) -> [KeyHint; 5] {
+fn video_keys(video: &Video) -> [KeyHint; 6] {
     [
         KeyHint {
             keys: "Space",
@@ -956,6 +968,10 @@ fn video_keys(video: &Video) -> [KeyHint; 5] {
         KeyHint {
             keys: "Alt+Left/Right",
             action: "frame",
+        },
+        KeyHint {
+            keys: "A",
+            action: "audio track",
         },
     ]
 }
@@ -1385,6 +1401,14 @@ pub struct Video {
     pub error: Option<String>,
 }
 
+/// What a key did to the video, told in words: the track it took.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    /// Counts the notes, so one that says the same again is told anew.
+    pub serial: u64,
+}
+
 /// Which of the images of a multi-image file is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InnerImages {
@@ -1598,6 +1622,8 @@ pub struct View {
     pub export: Option<ExportView>,
     /// While the metadata view is open: the metadata of the current file.
     pub metadata: Option<MetadataView>,
+    /// What the last key did to the video, until the next key.
+    pub note: Option<Note>,
 }
 
 pub struct Core {
@@ -1693,6 +1719,8 @@ pub struct Core {
     parked: Option<Event>,
     /// The metadata view, while it is open.
     info: Option<Info>,
+    /// How many notes were told.
+    notes: u64,
 }
 
 /// The video of the main area.
@@ -1851,6 +1879,7 @@ impl Core {
                 crop: None,
                 export: None,
                 metadata: None,
+                note: None,
             },
             screen,
             band: Vec::new(),
@@ -1892,6 +1921,7 @@ impl Core {
             dialog: None,
             parked: None,
             info: None,
+            notes: 0,
         };
         (core, commands)
     }
@@ -2057,6 +2087,16 @@ impl Core {
             Event::VideoFailed { path, message } => self.video_stopped(&path, Some(message)),
             Event::StepVideo(step) => self.step_video(step),
             Event::VideoSeeked(path) => self.video_seeked(&path),
+            Event::VideoNote { path, text } => {
+                if self
+                    .video
+                    .as_ref()
+                    .is_some_and(|v| v.started && v.source == path)
+                {
+                    self.tell(text);
+                }
+                Vec::new()
+            }
             Event::VideoPaused(path) => {
                 if let Some(video) = self
                     .video
@@ -2501,6 +2541,36 @@ impl Core {
         commands
     }
 
+    /// Plays the next track of `kind` of the video shown. A video never
+    /// started gets a paused player first.
+    fn next_track(&mut self, kind: Kind) -> Vec<Command> {
+        let muted = self.muted;
+        let Some(video) = self.video.as_mut().filter(|v| !v.motion) else {
+            return Vec::new();
+        };
+        let mut commands = Vec::new();
+        if !video.started {
+            video.started = true;
+            video.error = None;
+            commands.push(Command::PlayVideo {
+                path: video.source.clone(),
+                muted,
+                paused: true,
+            });
+        }
+        commands.push(Command::NextTrack(kind));
+        commands
+    }
+
+    /// Tells `text` until the next key.
+    fn tell(&mut self, text: String) {
+        self.notes = self.notes.wrapping_add(1);
+        self.view.note = Some(Note {
+            text,
+            serial: self.notes,
+        });
+    }
+
     /// The running seek is done; the step waiting, if any, is taken.
     fn video_seeked(&mut self, path: &Path) -> Vec<Command> {
         let Some(video) = self
@@ -2837,6 +2907,7 @@ impl Core {
     /// Keys of every focus area first, then those of the focused one. The
     /// open settings screen takes every key but quit.
     fn key(&mut self, key: KeyPress) -> Vec<Command> {
+        self.view.note = None;
         if self.view.trash_section.is_some() {
             return match (key.key, key.command) {
                 (Key::Q, true) => vec![Command::Quit],
@@ -3469,6 +3540,7 @@ impl Core {
             Key::C => self.copy(),
             Key::Space => self.toggle_play(),
             Key::M => self.toggle_mute(),
+            Key::A => self.next_track(Kind::Audio),
             _ => Vec::new(),
         }
     }

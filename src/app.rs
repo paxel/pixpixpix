@@ -463,6 +463,7 @@ impl Worker {
                         Report::Seeked => Event::VideoSeeked(path),
                         Report::Paused => Event::VideoPaused(path),
                         Report::Failed(message) => Event::VideoFailed { path, message },
+                        Report::Note(text) => Event::VideoNote { path, text },
                     };
                     // The app may already be gone; nothing to report to then.
                     let _ = events.send(event);
@@ -483,6 +484,11 @@ impl Worker {
             Command::MuteVideo(muted) => {
                 if let Some(playback) = &self.playback {
                     playback.mute(*muted);
+                }
+            }
+            Command::NextTrack(kind) => {
+                if let Some(playback) = &self.playback {
+                    playback.next_track(*kind);
                 }
             }
             Command::SeekVideo(step) => {
@@ -762,6 +768,7 @@ impl App {
                 | Command::PauseVideo
                 | Command::ResumeVideo
                 | Command::MuteVideo(_)
+                | Command::NextTrack(_)
                 | Command::SeekVideo(_)
                 | Command::StopVideo
                 | Command::FindMotion(_)

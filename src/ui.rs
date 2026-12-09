@@ -184,6 +184,8 @@ fn map_key(key: egui::Key) -> Option<Key> {
         egui::Key::Questionmark => Key::Question,
         egui::Key::U => Key::U,
         egui::Key::T => Key::T,
+        egui::Key::A => Key::A,
+        egui::Key::J => Key::J,
         _ => return None,
     })
 }
@@ -1364,6 +1366,9 @@ fn show_key_line(ui: &mut egui::Ui, view: &View, events: &mut Vec<Event>) {
                 Notice::Restored => "restored",
             };
             ui.label(RichText::new(text).color(NOTICE_TEXT));
+        }
+        if let Some(note) = &view.note {
+            ui.label(RichText::new(&note.text).color(NOTICE_TEXT));
         }
         let shown = match &view.screen {
             Screen::Image { path, .. } | Screen::Loading { path } => Some(path.as_path()),

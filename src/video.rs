@@ -17,6 +17,7 @@ use crate::grabber;
 use crate::helper::{self, Reader, Writer};
 use crate::mpv::{self, Mpv, Player, PlayerEvent};
 use crate::rotate::Rotation;
+use crate::tracks::{self, Kind, Track};
 use crate::{clipboard, folder, motion};
 
 /// libmpv, loaded on the first video.
@@ -59,7 +60,17 @@ impl Size {
                     _ => Rotation::None,
                 };
             }
-            PlayerEvent::Codec(codec) => self.codec = Some(codec.clone()),
+            // The list empties once the file ends; the codec stays as last
+            // known then.
+            PlayerEvent::Tracks(list) => {
+                let codec = tracks::parse(list)
+                    .into_iter()
+                    .find(|t| t.kind == Kind::Video)
+                    .and_then(|t| t.codec);
+                if codec.is_some() {
+                    self.codec = codec;
+                }
+            }
             PlayerEvent::Ended(_)
             | PlayerEvent::Position(_)
             | PlayerEvent::FrameLength(_)
@@ -173,6 +184,8 @@ pub enum Report {
     Paused,
     /// The video cannot be played, with mpv's message or why mpv is missing.
     Failed(String),
+    /// What a track key took, to be told: `Audio 2/3: English`.
+    Note(String),
 }
 
 /// Asks of the thread driving the player.
@@ -188,6 +201,8 @@ enum Ask {
     Pause(bool),
     Mute(bool),
     Seek(VideoStep),
+    /// Take the next track of the kind.
+    Track(Kind),
     Stop,
 }
 
@@ -318,6 +333,12 @@ impl Playback {
         self.ask(Ask::Seek(step));
     }
 
+    /// Takes the next track of `kind`, told by [`Report::Note`]. Asked before
+    /// the first frame, it waits for it.
+    pub fn next_track(&self, kind: Kind) {
+        self.ask(Ask::Track(kind));
+    }
+
     fn ask(&self, ask: Ask) {
         // The helper is gone after the end or a failure; nothing to ask then.
         let _ = self.asks.send(ask);
@@ -377,6 +398,10 @@ const MUTE: u8 = 2;
 const SEEK_SECONDS: u8 = 3;
 const SEEK_FRAMES: u8 = 4;
 const STOP: u8 = 5;
+const TRACK: u8 = 6;
+
+const AUDIO: u8 = 0;
+const SUBTITLES: u8 = 1;
 
 fn encode_ask(ask: &Ask) -> Vec<u8> {
     match ask {
@@ -392,6 +417,13 @@ fn encode_ask(ask: &Ask) -> Vec<u8> {
         Ask::Mute(muted) => Writer::new(MUTE).u8(u8::from(*muted)).done(),
         Ask::Seek(VideoStep::Seconds(seconds)) => Writer::new(SEEK_SECONDS).i32(*seconds).done(),
         Ask::Seek(VideoStep::Frames(frames)) => Writer::new(SEEK_FRAMES).i32(*frames).done(),
+        Ask::Track(kind) => Writer::new(TRACK)
+            .u8(if *kind == Kind::Subtitles {
+                SUBTITLES
+            } else {
+                AUDIO
+            })
+            .done(),
         // Never sent: the helper's own.
         Ask::Wake | Ask::Stop => Writer::new(STOP).done(),
     }
@@ -409,6 +441,11 @@ fn decode_ask(message: &[u8]) -> Option<Ask> {
         MUTE => Ask::Mute(reader.u8()? != 0),
         SEEK_SECONDS => Ask::Seek(VideoStep::Seconds(reader.i32()?)),
         SEEK_FRAMES => Ask::Seek(VideoStep::Frames(reader.i32()?)),
+        TRACK => Ask::Track(match reader.u8()? {
+            AUDIO => Kind::Audio,
+            SUBTITLES => Kind::Subtitles,
+            _ => return None,
+        }),
         STOP => Ask::Stop,
         _ => return None,
     })
@@ -419,6 +456,7 @@ const ENDED: u8 = 1;
 const SEEKED: u8 = 2;
 const FAILED: u8 = 3;
 const PAUSED: u8 = 4;
+const NOTE: u8 = 5;
 
 fn encode_report(report: &Report) -> Vec<u8> {
     match report {
@@ -429,6 +467,7 @@ fn encode_report(report: &Report) -> Vec<u8> {
         Report::Seeked => Writer::new(SEEKED).done(),
         Report::Paused => Writer::new(PAUSED).done(),
         Report::Failed(message) => Writer::new(FAILED).rest(message.as_bytes()),
+        Report::Note(text) => Writer::new(NOTE).rest(text.as_bytes()),
     }
 }
 
@@ -443,6 +482,7 @@ fn decode_report(message: &[u8]) -> Option<Report> {
         SEEKED => Report::Seeked,
         PAUSED => Report::Paused,
         FAILED => Report::Failed(String::from_utf8_lossy(reader.rest()).into_owned()),
+        NOTE => Report::Note(String::from_utf8_lossy(reader.rest()).into_owned()),
         _ => return None,
     })
 }
@@ -492,6 +532,10 @@ fn play(
     let mut drawn = false;
     // A seek asked before that.
     let mut early = None;
+    // The tracks of the file, as last listed.
+    let mut listed: Vec<Track> = Vec::new();
+    // Track keys pressed before the first frame.
+    let mut early_tracks = Vec::new();
     let mut seeking = None;
     let mut paused = paused;
     // Seeked, and not played on since: reaching the end then stays there,
@@ -533,6 +577,8 @@ fn play(
                     seeking = seek(step, Timing { position, ..timing }, at_end);
                 }
                 Ask::Seek(step) => early = Some(step),
+                Ask::Track(kind) if drawn => report(next_track(&player, &mut listed, kind)?),
+                Ask::Track(kind) => early_tracks.push(kind),
                 Ask::Stop => return Ok(()),
             }
         }
@@ -570,7 +616,16 @@ fn play(
                 PlayerEvent::Position(Some(at)) => position = at,
                 PlayerEvent::FrameLength(length) => timing.frame = length,
                 PlayerEvent::Duration(length) => timing.length = length,
-                event => size.update(&event),
+                event => {
+                    if let PlayerEvent::Tracks(list) = &event {
+                        let tracks = tracks::parse(list);
+                        // The list empties once the file ends.
+                        if !tracks.is_empty() {
+                            listed = tracks;
+                        }
+                    }
+                    size.update(&event);
+                }
             }
         }
         ready |= player.frame_ready();
@@ -589,6 +644,9 @@ fn play(
             } else if seeking.is_none() && !paused {
                 jumped = false;
             }
+            for kind in early_tracks.drain(..) {
+                report(next_track(&player, &mut listed, kind)?);
+            }
             if let Some(step) = early.take() {
                 jumped = true;
                 paused |= matches!(step, VideoStep::Frames(_));
@@ -596,6 +654,24 @@ fn play(
             }
         }
     }
+}
+
+/// Plays the track of `kind` after the one playing; the subtitles have none
+/// after their last one. What it took is the report.
+fn next_track(player: &Player, listed: &mut [Track], kind: Kind) -> Result<Report, String> {
+    let subtitles = kind == Kind::Subtitles;
+    let choice = tracks::next(listed, kind, subtitles);
+    let id = choice.id.map(|id| id.to_string());
+    let value = match &id {
+        Some(id) => CString::new(id.as_str()).map_err(|e| e.to_string())?,
+        None => c"no".to_owned(),
+    };
+    // A file without sound keeps mpv's own choice.
+    if subtitles || choice.id.is_some() {
+        player.set(if subtitles { c"sid" } else { c"aid" }, &value)?;
+        tracks::select(listed, kind, choice.id);
+    }
+    Ok(Report::Note(choice.text))
 }
 
 /// Where the videos of Motion Photos are copied to play: the cache folder,
