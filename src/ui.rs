@@ -10,8 +10,8 @@ use egui::{Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 
 use crate::core::{
     About, BinPreview, Cat, DefaultRow, Defaults, DirColumn, EditsView, Event, ExportView, Focus,
-    InnerImages, Key, KeyHint, KeyPress, MetadataView, MotionKind, Notice, Points, Region, Screen,
-    Thumb, Toggle, TrashSection, Video, VideoStep, View, Zoom, unturned,
+    InnerImages, Key, KeyHint, KeyPress, MetadataView, MotionKind, Note, Notice, Points, Region,
+    Screen, Thumb, Toggle, TrashSection, Video, VideoStep, View, Zoom, unturned,
 };
 use crate::decode::DecodedImage;
 use crate::folder;
@@ -197,6 +197,10 @@ pub fn show(ui: &mut egui::Ui, view: &View, textures: &mut Textures) -> Vec<Even
     if let Some(wait) = view.next_frame_in {
         ui.ctx().request_repaint_after(wait);
     }
+    if view.show.is_some() {
+        show_alone(ui, view, textures);
+        return Vec::new();
+    }
     let mut events = Vec::new();
     egui::Panel::bottom("key_line")
         .resizable(false)
@@ -330,6 +334,81 @@ pub fn show(ui: &mut egui::Ui, view: &View, textures: &mut Textures) -> Vec<Even
         );
     }
     events
+}
+
+/// How long a note over the picture is fully seen, and how long it fades
+/// after that, in seconds.
+const NOTE_SEEN: f64 = 1.5;
+const NOTE_FADE: f64 = 0.5;
+
+/// Movie mode: the picture alone on black, as large as the screen allows,
+/// and the note of the last key over it for a moment.
+fn show_alone(ui: &mut egui::Ui, view: &View, textures: &mut Textures) {
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE.fill(Color32::BLACK))
+        .show(ui, |ui| {
+            let area = ui.max_rect();
+            if let Screen::Image { path, image } = &view.screen {
+                let texture = textures.get(ui.ctx(), path, image);
+                let rect = filling(area, image.width as f32, image.height as f32);
+                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
+                let name = folder::file_name(path);
+                ui.allocate_rect(rect, egui::Sense::hover())
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
+            }
+            if let Some(note) = &view.note {
+                show_note(ui, note, area);
+            }
+        });
+}
+
+/// The largest rectangle of the proportions `width` to `height` inside
+/// `area`, centred; `area` itself for a picture without a size.
+fn filling(area: egui::Rect, width: f32, height: f32) -> egui::Rect {
+    if width <= 0.0 || height <= 0.0 {
+        return area;
+    }
+    let scale = (area.width() / width).min(area.height() / height);
+    egui::Rect::from_center_size(area.center(), egui::vec2(width * scale, height * scale))
+}
+
+/// A note over the lower part of the picture: seen for a moment, then it
+/// fades, unless it stays.
+fn show_note(ui: &mut egui::Ui, note: &Note, area: egui::Rect) {
+    let now = ui.input(|i| i.time);
+    let id = egui::Id::unique("note over the picture since");
+    // When this note was first drawn.
+    let since = match ui.data(|d| d.get_temp::<(u64, f64)>(id)) {
+        Some((serial, since)) if serial == note.serial => since,
+        _ => {
+            ui.data_mut(|d| d.insert_temp(id, (note.serial, now)));
+            now
+        }
+    };
+    let opacity = if note.stays {
+        1.0
+    } else {
+        let left = 1.0 - (now - since - NOTE_SEEN) / NOTE_FADE;
+        if left <= 0.0 {
+            return;
+        }
+        ui.ctx().request_repaint();
+        left.min(1.0) as f32
+    };
+    let at = egui::pos2(area.center().x, area.max.y - area.height() / 8.0);
+    let rect = egui::Rect::from_center_size(at, egui::vec2(area.width(), 40.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_opacity(opacity);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(&note.text)
+                    .color(TEXT)
+                    .background_color(ANIMATED_BADGE)
+                    .size(22.0),
+            );
+        });
+    });
 }
 
 /// Whether `path` is drawn by `view`, so its texture is still needed. While

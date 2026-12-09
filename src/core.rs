@@ -297,6 +297,11 @@ pub enum Event {
     VideoSeeked(PathBuf),
     /// A jump past the end paused the video at the path on its last frame.
     VideoPaused(PathBuf),
+    /// The video at the path is this long.
+    VideoLength {
+        path: PathBuf,
+        length: Duration,
+    },
     /// The video at the path took another track; the text names it.
     VideoNote {
         path: PathBuf,
@@ -1405,12 +1410,28 @@ pub struct Video {
     pub error: Option<String>,
 }
 
-/// What a key did to the video, told in words: the track it took.
+/// What a key did to the video, told in words: the track it took, or where
+/// the film stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
     pub text: String,
     /// Counts the notes, so one that says the same again is told anew.
     pub serial: u64,
+    /// Over the picture it does not fade: the film is paused.
+    pub stays: bool,
+}
+
+/// What shows alone on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShowKind {
+    /// Movie mode: the video plays.
+    Film,
+}
+
+/// The picture alone on the screen, fullscreen: nothing else is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShowView {
+    pub kind: ShowKind,
 }
 
 /// Which of the images of a multi-image file is shown.
@@ -1628,6 +1649,8 @@ pub struct View {
     pub metadata: Option<MetadataView>,
     /// What the last key did to the video, until the next key.
     pub note: Option<Note>,
+    /// While movie mode shows the picture alone.
+    pub show: Option<ShowView>,
 }
 
 pub struct Core {
@@ -1725,6 +1748,8 @@ pub struct Core {
     info: Option<Info>,
     /// How many notes were told.
     notes: u64,
+    /// What shows alone on the screen, if anything.
+    show: Option<ShowKind>,
 }
 
 /// The video of the main area.
@@ -1747,6 +1772,8 @@ struct CurrentVideo {
     pending: Option<VideoStep>,
     /// Where the frame shown is, from the start.
     position: Duration,
+    /// How long the video is, once its player told.
+    length: Option<Duration>,
 }
 
 impl CurrentVideo {
@@ -1884,6 +1911,7 @@ impl Core {
                 export: None,
                 metadata: None,
                 note: None,
+                show: None,
             },
             screen,
             band: Vec::new(),
@@ -1926,6 +1954,7 @@ impl Core {
             parked: None,
             info: None,
             notes: 0,
+            show: None,
         };
         (core, commands)
     }
@@ -1954,6 +1983,7 @@ impl Core {
         commands.extend(self.sync_inner());
         commands.extend(self.sync_motion());
         commands.extend(self.sync_video());
+        commands.extend(self.sync_show());
         commands.extend(self.sync_info());
         self.publish();
         commands
@@ -2091,13 +2121,25 @@ impl Core {
             Event::VideoFailed { path, message } => self.video_stopped(&path, Some(message)),
             Event::StepVideo(step) => self.step_video(step),
             Event::VideoSeeked(path) => self.video_seeked(&path),
+            Event::VideoLength { path, length } => {
+                if let Some(video) = self
+                    .video
+                    .as_mut()
+                    .filter(|v| v.started && v.source == path)
+                {
+                    video.length = Some(length);
+                }
+                Vec::new()
+            }
             Event::VideoNote { path, text } => {
-                if self
+                if let Some(video) = self
                     .video
                     .as_ref()
-                    .is_some_and(|v| v.started && v.source == path)
+                    .filter(|v| v.started && v.source == path)
                 {
-                    self.tell(text);
+                    // Over a paused film it stays, as where it stands did.
+                    let stays = self.show.is_some() && !video.playing;
+                    self.tell(text, stays);
                 }
                 Vec::new()
             }
@@ -2108,6 +2150,7 @@ impl Core {
                     .filter(|v| v.started && v.source == path)
                 {
                     video.playing = false;
+                    self.film_note();
                 }
                 Vec::new()
             }
@@ -2241,6 +2284,7 @@ impl Core {
             _ => None,
         };
         self.view.motion = shown.and_then(|path| self.motion_kind(path));
+        self.view.show = self.show.map(|kind| ShowView { kind });
         (self.view.screen, self.view.band) = (self.screen.clone(), self.band.clone());
         for thumb in &mut self.view.band {
             thumb.animated = thumb.image.is_some() && self.animated.contains(&thumb.path);
@@ -2479,6 +2523,7 @@ impl Core {
             seeking: false,
             pending: None,
             position: Duration::ZERO,
+            length: None,
         });
         match std::mem::replace(&mut self.video, new) {
             Some(CurrentVideo { started: true, .. }) => vec![Command::StopVideo],
@@ -2567,12 +2612,105 @@ impl Core {
     }
 
     /// Tells `text` until the next key.
-    fn tell(&mut self, text: String) {
+    fn tell(&mut self, text: String, stays: bool) {
         self.notes = self.notes.wrapping_add(1);
         self.view.note = Some(Note {
             text,
             serial: self.notes,
+            stays,
         });
+    }
+
+    /// `Shift`+`F` on a video: movie mode, the film alone on the screen and
+    /// playing. Not while the tools are open, edits are unsaved or anything
+    /// but the image view shows.
+    fn enter_show(&mut self) -> Vec<Command> {
+        if self.view.overview.is_some()
+            || self.toolbar_open
+            || self.has_unsaved()
+            || self.rotation != Rotation::None
+        {
+            return Vec::new();
+        }
+        let Some(video) = self.video.as_ref().filter(|v| !v.motion) else {
+            return Vec::new();
+        };
+        let mut commands = if video.playing {
+            Vec::new()
+        } else {
+            self.toggle_play()
+        };
+        self.show = Some(ShowKind::Film);
+        if !self.view.fullscreen {
+            commands.push(Command::SetFullscreen(true));
+        }
+        commands
+    }
+
+    /// Leaves movie mode; the window goes back to what `f` made it.
+    fn leave_show(&mut self) -> Vec<Command> {
+        if self.show.take().is_none() || self.view.fullscreen {
+            return Vec::new();
+        }
+        vec![Command::SetFullscreen(false)]
+    }
+
+    /// Movie mode ends with its film: played to the end, failed or gone.
+    fn sync_show(&mut self) -> Vec<Command> {
+        if self.show.is_some() && !self.video.as_ref().is_some_and(|v| v.started) {
+            return self.leave_show();
+        }
+        Vec::new()
+    }
+
+    /// The keys of movie mode; every other key does nothing there.
+    fn film_key(&mut self, key: KeyPress) -> Vec<Command> {
+        let commands = match (key.key, key.command) {
+            (Key::Q, true) => vec![Command::Quit],
+            (Key::Escape, false) => self.leave_show(),
+            (Key::F, false) if key.shift => self.leave_show(),
+            (Key::Space, false) => self.toggle_play(),
+            (Key::M, false) => self.toggle_mute(),
+            (Key::A, false) => self.next_track(Kind::Audio),
+            (Key::J, false) => self.next_track(Kind::Subtitles),
+            (Key::Left | Key::Right, _) => {
+                let step = match (key.alt, key.command) {
+                    (true, _) => VideoStep::Frames(1),
+                    (false, true) => VideoStep::Seconds(30),
+                    (false, false) => VideoStep::Seconds(10),
+                };
+                self.step_video(if key.key == Key::Right {
+                    step
+                } else {
+                    step.back()
+                })
+            }
+            _ => Vec::new(),
+        };
+        // A paused film says where it stands.
+        if self.video.as_ref().is_some_and(|v| !v.playing) {
+            self.film_note();
+        }
+        commands
+    }
+
+    /// In movie mode: tells where the film stands, of how long, and that it
+    /// is paused; that stays, the rest fades.
+    fn film_note(&mut self) {
+        let Some(video) = self.video.as_ref().filter(|_| self.show.is_some()) else {
+            return;
+        };
+        let hour = Duration::from_secs(3600);
+        let hours = video.position >= hour || video.length.is_some_and(|l| l >= hour);
+        let mut text = crate::video::clock(video.position, hours);
+        if let Some(length) = video.length {
+            text = format!("{text} / {}", crate::video::clock(length, hours));
+        }
+        let paused = !video.playing;
+        if paused {
+            text.push_str(" paused");
+        }
+        self.tell(text, paused);
     }
 
     /// The running seek is done; the step waiting, if any, is taken.
@@ -2585,7 +2723,11 @@ impl Core {
             return Vec::new();
         };
         video.seeking = false;
-        video.next_seek().into_iter().collect()
+        let next: Vec<Command> = video.next_seek().into_iter().collect();
+        if next.is_empty() {
+            self.film_note();
+        }
+        next
     }
 
     /// Turns the sound of videos off or on while a video is shown.
@@ -2912,6 +3054,9 @@ impl Core {
     /// open settings screen takes every key but quit.
     fn key(&mut self, key: KeyPress) -> Vec<Command> {
         self.view.note = None;
+        if self.show.is_some() {
+            return self.film_key(key);
+        }
         if self.view.trash_section.is_some() {
             return match (key.key, key.command) {
                 (Key::Q, true) => vec![Command::Quit],
@@ -2949,6 +3094,7 @@ impl Core {
             (Key::Q, true) => vec![Command::Quit],
             (Key::S, false) => self.open_settings(),
             (Key::F1, false) => self.open_about(),
+            (Key::F, false) if key.shift => self.enter_show(),
             (Key::F, false) => {
                 self.view.fullscreen = !self.view.fullscreen;
                 vec![Command::SetFullscreen(self.view.fullscreen)]

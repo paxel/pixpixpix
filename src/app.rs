@@ -464,6 +464,7 @@ impl Worker {
                         Report::Paused => Event::VideoPaused(path),
                         Report::Failed(message) => Event::VideoFailed { path, message },
                         Report::Note(text) => Event::VideoNote { path, text },
+                        Report::Length(length) => Event::VideoLength { path, length },
                     };
                     // The app may already be gone; nothing to report to then.
                     let _ = events.send(event);
@@ -796,7 +797,8 @@ impl App {
     }
 
     fn remember_geometry(&mut self, ctx: &egui::Context) {
-        if self.core.view().fullscreen {
+        // Movie mode fills the screen too, whatever `f` made the window.
+        if self.core.view().fullscreen || self.core.view().show.is_some() {
             return;
         }
         let (inner, outer) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().outer_rect));

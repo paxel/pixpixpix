@@ -332,6 +332,8 @@ pub enum Report {
     Failed(String),
     /// What a track key took, to be told: `Audio 2/3: English`.
     Note(String),
+    /// How long the video is.
+    Length(Duration),
 }
 
 /// Asks of the thread driving the player.
@@ -603,6 +605,7 @@ const SEEKED: u8 = 2;
 const FAILED: u8 = 3;
 const PAUSED: u8 = 4;
 const NOTE: u8 = 5;
+const LENGTH: u8 = 6;
 
 fn encode_report(report: &Report) -> Vec<u8> {
     match report {
@@ -614,6 +617,9 @@ fn encode_report(report: &Report) -> Vec<u8> {
         Report::Paused => Writer::new(PAUSED).done(),
         Report::Failed(message) => Writer::new(FAILED).rest(message.as_bytes()),
         Report::Note(text) => Writer::new(NOTE).rest(text.as_bytes()),
+        Report::Length(length) => Writer::new(LENGTH)
+            .u64(u64::try_from(length.as_nanos()).unwrap_or(u64::MAX))
+            .done(),
     }
 }
 
@@ -629,6 +635,7 @@ fn decode_report(message: &[u8]) -> Option<Report> {
         PAUSED => Report::Paused,
         FAILED => Report::Failed(String::from_utf8_lossy(reader.rest()).into_owned()),
         NOTE => Report::Note(String::from_utf8_lossy(reader.rest()).into_owned()),
+        LENGTH => Report::Length(Duration::from_nanos(reader.u64()?)),
         _ => return None,
     })
 }
@@ -761,7 +768,12 @@ fn play(
                 }
                 PlayerEvent::Position(Some(at)) => position = at,
                 PlayerEvent::FrameLength(length) => timing.frame = length,
-                PlayerEvent::Duration(length) => timing.length = length,
+                PlayerEvent::Duration(length) => {
+                    timing.length = length;
+                    if let Some(length) = length {
+                        report(Report::Length(length));
+                    }
+                }
                 event => {
                     if let PlayerEvent::Tracks(list) = &event {
                         let tracks = tracks::parse(list);
