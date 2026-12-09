@@ -62,6 +62,9 @@ const THUMB_HEIGHT: f32 = 64.0;
 const OPEN_HINT: &str = "Press O to open it in another app";
 /// The label of the cache size in the settings screen.
 const CACHE_LABEL: &str = "Cached images per side";
+/// The labels of the slideshow's times in the settings screen.
+const SLIDE_LABEL: &str = "Seconds per photo";
+const BLEND_LABEL: &str = "Seconds of blend";
 /// The labels of the external apps in the settings screen.
 const IMAGE_APP_LABEL: &str = "App for images";
 const VIDEO_APP_LABEL: &str = "App for videos";
@@ -361,6 +364,15 @@ fn show_alone(ui: &mut egui::Ui, view: &View, textures: &mut Textures, events: &
                 ui.allocate_rect(rect, egui::Sense::hover())
                     .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
             }
+            // The photo the slideshow leaves, over the one it goes to.
+            if let Some(blend) = &view.blend {
+                let texture = textures.get(ui.ctx(), &blend.path, &blend.image);
+                let size = (blend.image.width as f32, blend.image.height as f32);
+                let rect = filling(area, size.0, size.1);
+                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                let tint = Color32::WHITE.gamma_multiply(blend.opacity.clamp(0.0, 1.0));
+                ui.painter().image(texture.id(), rect, uv, tint);
+            }
             if let Some(note) = &view.note {
                 show_note(ui, note, area);
             }
@@ -472,7 +484,8 @@ fn show_note(ui: &mut egui::Ui, note: &Note, area: egui::Rect) {
 /// go with their pixels.
 fn shown(view: &View, path: &Path) -> bool {
     let current = matches!(&view.screen, Screen::Image { path: p, .. } if p == path);
-    current || view.overview.is_some() || view.band.iter().any(|t| t.path == path)
+    let blending = view.blend.as_ref().is_some_and(|b| b.path == path);
+    current || blending || view.overview.is_some() || view.band.iter().any(|t| t.path == path)
 }
 
 /// The files around the current one as small thumbs, the current one in the
@@ -918,6 +931,24 @@ fn settings_body(
             ui.add(egui::Slider::new(
                 &mut changed.cache_per_side,
                 settings::CACHE_PER_SIDE,
+            ))
+            .labelled_by(label.id);
+            ui.end_row();
+        });
+    });
+    settings_section(ui, "Slideshow", |ui| {
+        settings_grid(ui, "slideshow", |ui| {
+            let label = ui.label(RichText::new(SLIDE_LABEL).color(TEXT));
+            ui.add(egui::Slider::new(
+                &mut changed.slide_seconds,
+                settings::SLIDE_SECONDS,
+            ))
+            .labelled_by(label.id);
+            ui.end_row();
+            let label = ui.label(RichText::new(BLEND_LABEL).color(TEXT));
+            ui.add(egui::Slider::new(
+                &mut changed.blend_seconds,
+                settings::BLEND_SECONDS,
             ))
             .labelled_by(label.id);
             ui.end_row();

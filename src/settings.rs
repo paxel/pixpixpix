@@ -17,6 +17,13 @@ pub const THUMBNAIL_SIZES: [u32; 6] = [SMALLEST, 128, 160, 200, 256, LARGEST];
 const SMALLEST: u32 = 96;
 const LARGEST: u32 = 320;
 
+/// The seconds a photo of the slideshow may stay.
+pub const SLIDE_SECONDS: RangeInclusive<u32> = 1..=120;
+
+/// The seconds the blend between two photos of the slideshow may take; none
+/// is a hard cut.
+pub const BLEND_SECONDS: RangeInclusive<u32> = 0..=10;
+
 /// The sides, in pixels, an export may be given.
 pub const EXPORT_SIDE: RangeInclusive<u32> = 1..=16384;
 
@@ -41,6 +48,10 @@ pub struct Settings {
     pub hints_hidden: bool,
     /// `b` hid the band of preloaded files.
     pub band_hidden: bool,
+    /// How many seconds a photo of the slideshow stays.
+    pub slide_seconds: u32,
+    /// How many seconds two photos of the slideshow blend; 0 cuts.
+    pub blend_seconds: u32,
     /// The app that was the default for a file type before pixpixpix became
     /// it, by the type's name in the settings; `o` opens with it, and the
     /// settings can make it the default again.
@@ -58,6 +69,8 @@ impl Default for Settings {
             export_height: 1080,
             hints_hidden: false,
             band_hidden: false,
+            slide_seconds: 5,
+            blend_seconds: 1,
             earlier_defaults: BTreeMap::new(),
         }
     }
@@ -77,6 +90,12 @@ impl Settings {
             export_height: self
                 .export_height
                 .clamp(*EXPORT_SIDE.start(), *EXPORT_SIDE.end()),
+            slide_seconds: self
+                .slide_seconds
+                .clamp(*SLIDE_SECONDS.start(), *SLIDE_SECONDS.end()),
+            blend_seconds: self
+                .blend_seconds
+                .clamp(*BLEND_SECONDS.start(), *BLEND_SECONDS.end()),
             ..self
         }
     }

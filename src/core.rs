@@ -1452,6 +1452,31 @@ pub const JUMP_FORMAT_ERROR: &str = "Enter the time as 1:23:45, 23:45 or 45";
 pub enum ShowKind {
     /// Movie mode: the video plays.
     Film,
+    /// The slideshow: the photos of the folder, one after the other.
+    Slides,
+}
+
+/// The photo the slideshow leaves, drawn over the one it goes to while the
+/// two blend.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blend {
+    pub path: PathBuf,
+    pub image: DecodedImage,
+    /// From 1, all of it, down to 0.
+    pub opacity: f32,
+}
+
+/// The slideshow while it runs.
+#[derive(Debug, Default)]
+struct Slides {
+    /// `Space` holds the photo shown.
+    paused: bool,
+    /// The first tick with the photo shown on screen; absent before it.
+    since: Option<Instant>,
+    /// The photo left, while it blends out.
+    before: Option<Blend>,
+    /// When the photo shown gives way, from the last tick.
+    next_in: Duration,
 }
 
 /// The picture alone on the screen, fullscreen: nothing else is drawn.
@@ -1679,6 +1704,8 @@ pub struct View {
     pub show: Option<ShowView>,
     /// While the time to jump to in the video is asked for.
     pub jump: Option<JumpView>,
+    /// While two photos of the slideshow blend: the one that goes.
+    pub blend: Option<Blend>,
 }
 
 pub struct Core {
@@ -1778,6 +1805,8 @@ pub struct Core {
     notes: u64,
     /// What shows alone on the screen, if anything.
     show: Option<ShowKind>,
+    /// The slideshow, while it is what shows alone.
+    slides: Slides,
 }
 
 /// The video of the main area.
@@ -1943,6 +1972,7 @@ impl Core {
                 note: None,
                 show: None,
                 jump: None,
+                blend: None,
             },
             screen,
             band: Vec::new(),
@@ -1986,6 +2016,7 @@ impl Core {
             info: None,
             notes: 0,
             show: None,
+            slides: Slides::default(),
         };
         (core, commands)
     }
@@ -2119,7 +2150,7 @@ impl Core {
             Event::Tick(now) => {
                 self.tick(now);
                 self.fly_cat(now);
-                Vec::new()
+                self.slide_tick(now)
             }
             Event::Seed(seed) => {
                 // Zero would stay zero.
@@ -2312,10 +2343,17 @@ impl Core {
             index: inner.index,
             count: inner.count,
         });
-        self.view.next_frame_in = match &self.animation {
+        let frame_in = match &self.animation {
             Some(Animation::Playing { next_in, .. }) => Some(*next_in),
             _ => None,
         };
+        let running = self.show == Some(ShowKind::Slides) && !self.slides.paused;
+        let slide_in = running.then_some(self.slides.next_in);
+        self.view.next_frame_in = match (frame_in, slide_in) {
+            (Some(frame), Some(slide)) => Some(frame.min(slide)),
+            (frame, slide) => frame.or(slide),
+        };
+        self.view.blend = self.slides.before.clone();
         // A still of a Live Photo or Motion Photo shows no player.
         self.view.video = match &self.video {
             Some(video) if !video.motion || video.started || video.error.is_some() => Some(Video {
@@ -2671,9 +2709,10 @@ impl Core {
         });
     }
 
-    /// `Shift`+`F` on a video: movie mode, the film alone on the screen and
-    /// playing. Not while the tools are open, edits are unsaved or anything
-    /// but the image view shows.
+    /// `Shift`+`F`: the picture alone on the screen. On a video that is
+    /// movie mode, the film playing; on a photo the slideshow of its folder.
+    /// Not while the tools are open, edits are unsaved or anything but the
+    /// image view shows.
     fn enter_show(&mut self) -> Vec<Command> {
         if self.view.overview.is_some()
             || self.toolbar_open
@@ -2682,35 +2721,169 @@ impl Core {
         {
             return Vec::new();
         }
-        let Some(video) = self.video.as_ref().filter(|v| !v.motion) else {
-            return Vec::new();
+        let mut commands = match self
+            .video
+            .as_ref()
+            .map(|v| (v.motion, v.started, v.playing))
+        {
+            Some((false, _, true)) => Vec::new(),
+            Some((false, _, false)) => self.toggle_play(),
+            // The video of a Live Photo or Motion Photo plays.
+            Some((true, true, _)) => return Vec::new(),
+            Some((true, false, _)) | None => {
+                let photo = matches!(&self.screen, Screen::Image { path, .. } if Some(path) == self.current.as_ref());
+                if !photo {
+                    return Vec::new();
+                }
+                self.show = Some(ShowKind::Slides);
+                self.slides = Slides::default();
+                Vec::new()
+            }
         };
-        let mut commands = if video.playing {
-            Vec::new()
-        } else {
-            self.toggle_play()
-        };
-        self.show = Some(ShowKind::Film);
+        if self.show.is_none() {
+            self.show = Some(ShowKind::Film);
+        }
         if !self.view.fullscreen {
             commands.push(Command::SetFullscreen(true));
         }
         commands
     }
 
-    /// Leaves movie mode; the window goes back to what `f` made it.
+    /// Leaves movie mode or the slideshow; the window goes back to what `f`
+    /// made it.
     fn leave_show(&mut self) -> Vec<Command> {
+        self.slides = Slides::default();
         if self.show.take().is_none() || self.view.fullscreen {
             return Vec::new();
         }
         vec![Command::SetFullscreen(false)]
     }
 
-    /// Movie mode ends with its film: played to the end, failed or gone.
+    /// Movie mode ends with its film: played to the end, failed or gone. The
+    /// slideshow ends when no file is left to show.
     fn sync_show(&mut self) -> Vec<Command> {
-        if self.show.is_some() && !self.video.as_ref().is_some_and(|v| v.started) {
+        let over = match self.show {
+            Some(ShowKind::Film) => !self.video.as_ref().is_some_and(|v| v.started),
+            Some(ShowKind::Slides) => self.current.is_none(),
+            None => false,
+        };
+        if over {
             return self.leave_show();
         }
         Vec::new()
+    }
+
+    /// The keys of the slideshow; every other key does nothing there.
+    fn slides_key(&mut self, key: KeyPress) -> Vec<Command> {
+        let commands = match (key.key, key.command) {
+            (Key::Q, true) => vec![Command::Quit],
+            (Key::Escape, false) => self.leave_show(),
+            (Key::F, false) if key.shift => self.leave_show(),
+            (Key::Space, false) => {
+                self.slides.paused = !self.slides.paused;
+                // The time starts anew once it runs again.
+                self.slides.since = None;
+                self.slides.next_in = Duration::ZERO;
+                if self.slides.paused {
+                    self.slides.before = None;
+                }
+                Vec::new()
+            }
+            (Key::Left | Key::Right, false) => {
+                // At once: no blend, and the time starts anew.
+                self.slides.before = None;
+                self.slides.since = None;
+                self.slides.next_in = Duration::ZERO;
+                match self.slide(key.key == Key::Right) {
+                    Some(path) => self.go_to(path),
+                    None => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        };
+        // A slideshow held says so.
+        if self.show.is_some() && self.slides.paused {
+            self.tell("paused".to_owned(), true);
+        }
+        commands
+    }
+
+    /// The photo the slideshow shows after the current one, or before it:
+    /// the next file of the folder that is no video and not known to be
+    /// broken, the first after the last. None when there is no other.
+    fn slide(&self, forward: bool) -> Option<PathBuf> {
+        let at = self
+            .current
+            .as_ref()
+            .and_then(|c| self.files.iter().position(|f| f == c))?;
+        let shows = |file: &&PathBuf| {
+            !folder::is_video(file) && !matches!(self.cache.get(*file), Some(Err(_)))
+        };
+        let (after, before) = (
+            self.files.get(at.saturating_add(1)..)?,
+            self.files.get(..at)?,
+        );
+        if forward {
+            after.iter().chain(before).find(shows).cloned()
+        } else {
+            before
+                .iter()
+                .rev()
+                .chain(after.iter().rev())
+                .find(shows)
+                .cloned()
+        }
+    }
+
+    /// The slideshow on a tick: the photo shown blends in, stays, and gives
+    /// way to the next. A file that cannot be shown gives way at once.
+    fn slide_tick(&mut self, now: Instant) -> Vec<Command> {
+        if self.show != Some(ShowKind::Slides) || self.slides.paused {
+            return Vec::new();
+        }
+        let shown = match (&self.screen, &self.current) {
+            (Screen::Image { path, image }, Some(current)) if path == current => {
+                Some((path.clone(), image.clone()))
+            }
+            (Screen::Error { .. }, _) => None,
+            // Still decoding; the photo before stays meanwhile.
+            _ => return Vec::new(),
+        };
+        let blend = Duration::from_secs(u64::from(self.view.settings.blend_seconds));
+        let stay = Duration::from_secs(u64::from(self.view.settings.slide_seconds));
+        let age = now.saturating_duration_since(*self.slides.since.get_or_insert(now));
+        if let Some(before) = self.slides.before.as_mut() {
+            if age >= blend || blend.is_zero() {
+                self.slides.before = None;
+            } else {
+                before.opacity = 1.0 - age.as_secs_f32() / blend.as_secs_f32();
+            }
+        }
+        let whole = blend.saturating_add(stay);
+        if shown.is_some() && age < whole {
+            self.slides.next_in = if self.slides.before.is_some() {
+                Duration::ZERO
+            } else {
+                whole.saturating_sub(age)
+            };
+            return Vec::new();
+        }
+        let Some(next) = self.slide(true) else {
+            // The only photo stays.
+            self.slides.next_in = stay;
+            self.slides.since = Some(now);
+            return Vec::new();
+        };
+        if let Some((path, image)) = shown.filter(|_| !blend.is_zero()) {
+            self.slides.before = Some(Blend {
+                path,
+                image,
+                opacity: 1.0,
+            });
+        }
+        self.slides.since = None;
+        self.slides.next_in = Duration::ZERO;
+        self.go_to(next)
     }
 
     /// The keys of movie mode; every other key does nothing there.
@@ -3158,8 +3331,10 @@ impl Core {
                 _ => Vec::new(),
             };
         }
-        if self.show.is_some() {
-            return self.film_key(key);
+        match self.show {
+            Some(ShowKind::Film) => return self.film_key(key),
+            Some(ShowKind::Slides) => return self.slides_key(key),
+            None => {}
         }
         if self.view.trash_section.is_some() {
             return match (key.key, key.command) {

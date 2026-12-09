@@ -217,3 +217,55 @@ fn a_video_not_playing_has_a_jump_button() {
     h.run();
     h.get_by_role_and_label(Role::TextInput, "Jump to");
 }
+
+/// Showing `a.jpg` of `a.jpg`, `c.jpg`, both decoded.
+fn photos() -> Core {
+    let (mut core, _) = Core::start(Ok(p("a.jpg")));
+    let decoded = |name: &str| Event::Decoded {
+        path: p(name),
+        result: Ok(image()),
+    };
+    core.handle(decoded("a.jpg"));
+    core.handle(Event::FirstFrameShown);
+    core.handle(Event::FolderListed {
+        dir: PathBuf::from("/p"),
+        result: Ok(vec![p("a.jpg"), p("c.jpg")]),
+    });
+    core.handle(decoded("c.jpg"));
+    core
+}
+
+#[test]
+fn the_slideshow_draws_the_photo_alone_and_the_one_it_left_over_it() {
+    let mut h = harness(photos());
+    h.run();
+    h.get_by_label("previous/next");
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F);
+    h.step();
+    assert!(h.state().core.view().show.is_some());
+    h.get_by_role_and_label(Role::Image, "a.jpg");
+    assert!(h.query_by_label("previous/next").is_none());
+    let start = std::time::Instant::now();
+    let core = &mut h.state_mut().core;
+    core.handle(Event::Tick(start));
+    core.handle(Event::Tick(start + Duration::from_secs(6)));
+    core.handle(Event::Tick(start + Duration::from_millis(6_100)));
+    core.handle(Event::Tick(start + Duration::from_millis(6_600)));
+    assert!(core.view().blend.is_some());
+    h.step();
+    h.get_by_role_and_label(Role::Image, "c.jpg");
+    h.key_press(egui::Key::Space);
+    h.run();
+    h.get_by_label("paused");
+}
+
+#[test]
+fn the_times_of_the_slideshow_are_set_on_the_settings_screen() {
+    let mut h = harness(photos());
+    h.run();
+    h.key_press(egui::Key::S);
+    h.run();
+    h.get_by_label("Slideshow");
+    h.get_by_label("Seconds per photo");
+    h.get_by_label("Seconds of blend");
+}
