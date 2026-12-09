@@ -17,7 +17,7 @@ use crate::decode::DecodedImage;
 use crate::geometry::{self, Geometry};
 use crate::helper;
 use crate::rotate::Rotation;
-use crate::video::{Playback, Report};
+use crate::video::{self, Playback, Report};
 use crate::{
     annotate, decode, external, folder, launcher, metadata, motion, rotate, settings, startup,
     thumbnails, trash, ui, watch,
@@ -463,6 +463,8 @@ impl Worker {
                         Report::Seeked => Event::VideoSeeked(path),
                         Report::Paused => Event::VideoPaused(path),
                         Report::Failed(message) => Event::VideoFailed { path, message },
+                        Report::Note(text) => Event::VideoNote { path, text },
+                        Report::Length(length) => Event::VideoLength { path, length },
                     };
                     // The app may already be gone; nothing to report to then.
                     let _ = events.send(event);
@@ -483,6 +485,11 @@ impl Worker {
             Command::MuteVideo(muted) => {
                 if let Some(playback) = &self.playback {
                     playback.mute(*muted);
+                }
+            }
+            Command::NextTrack(kind) => {
+                if let Some(playback) = &self.playback {
+                    playback.next_track(*kind);
                 }
             }
             Command::SeekVideo(step) => {
@@ -542,7 +549,12 @@ impl Worker {
             Command::ReadMetadata(path) => {
                 let path = path.clone();
                 self.run(move || {
-                    let result = metadata::read(&path);
+                    let mut result = metadata::read(&path);
+                    if let Ok(read) = &mut result
+                        && folder::is_video(&path)
+                    {
+                        read.file.extend(video::info(&path));
+                    }
                     Some(Event::MetadataRead { path, result })
                 });
             }
@@ -762,6 +774,7 @@ impl App {
                 | Command::PauseVideo
                 | Command::ResumeVideo
                 | Command::MuteVideo(_)
+                | Command::NextTrack(_)
                 | Command::SeekVideo(_)
                 | Command::StopVideo
                 | Command::FindMotion(_)
@@ -784,7 +797,8 @@ impl App {
     }
 
     fn remember_geometry(&mut self, ctx: &egui::Context) {
-        if self.core.view().fullscreen {
+        // Movie mode fills the screen too, whatever `f` made the window.
+        if self.core.view().fullscreen || self.core.view().show.is_some() {
             return;
         }
         let (inner, outer) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().outer_rect));

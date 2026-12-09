@@ -21,6 +21,9 @@ pub const PLAY: &str = "play";
 /// The job of the helper grabbing first frames.
 pub const GRAB: &str = "grab";
 
+/// The job of a helper reading the length and the tracks of one video.
+pub const INFO: &str = "info";
+
 /// The job of the helper looking for the optional libraries.
 pub const LIBRARIES: &str = "libraries";
 
@@ -35,6 +38,7 @@ pub fn serve() -> Option<ExitCode> {
     Some(match job.as_ref().and_then(|j| j.to_str()) {
         Some(PLAY) => video::serve_playback(),
         Some(GRAB) => grabber::serve(),
+        Some(INFO) => video::serve_info(),
         Some(LIBRARIES) => libraries::serve(),
         _ => ExitCode::FAILURE,
     })

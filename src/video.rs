@@ -9,14 +9,16 @@ use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::core::VideoStep;
 use crate::decode::DecodedImage;
 use crate::grabber;
 use crate::helper::{self, Reader, Writer};
+use crate::metadata::Field;
 use crate::mpv::{self, Mpv, Player, PlayerEvent};
 use crate::rotate::Rotation;
+use crate::tracks::{self, Kind, Track};
 use crate::{clipboard, folder, motion};
 
 /// libmpv, loaded on the first video.
@@ -59,7 +61,17 @@ impl Size {
                     _ => Rotation::None,
                 };
             }
-            PlayerEvent::Codec(codec) => self.codec = Some(codec.clone()),
+            // The list empties once the file ends; the codec stays as last
+            // known then.
+            PlayerEvent::Tracks(list) => {
+                let codec = tracks::parse(list)
+                    .into_iter()
+                    .find(|t| t.kind == Kind::Video)
+                    .and_then(|t| t.codec);
+                if codec.is_some() {
+                    self.codec = codec;
+                }
+            }
             PlayerEvent::Ended(_)
             | PlayerEvent::Position(_)
             | PlayerEvent::FrameLength(_)
@@ -160,6 +172,171 @@ pub fn grab_here(path: &Path, cancel: &AtomicBool) -> Option<Result<DecodedImage
     }
 }
 
+/// How long the length and the tracks of a video are waited for.
+const INFO_WAIT: Duration = Duration::from_secs(5);
+
+/// What the metadata view shows of the video at `path` below its file
+/// fields: length, picture and tracks, read by a helper process. Nothing
+/// without libmpv or for a file it cannot read.
+pub fn info(path: &Path) -> Vec<Field> {
+    helper::command(helper::INFO)
+        .map(|command| info_with(command, path))
+        .unwrap_or_default()
+}
+
+/// [`info`] with `command` as the helper.
+pub fn info_with(command: Command, path: &Path) -> Vec<Field> {
+    let read = || {
+        let mut child = helper::spawn(command).ok()?;
+        let (mut stdin, mut stdout) = (child.stdin.take()?, child.stdout.take()?);
+        let asked = helper::write_message(&mut stdin, helper::path_bytes(path));
+        // The helper has all it gets.
+        drop(stdin);
+        let answer = asked
+            .ok()
+            .and_then(|()| helper::read_message(&mut stdout).ok().flatten());
+        drop(stdout);
+        // The helper is done or broken; either way it is not left behind.
+        let _ = child.kill();
+        let _ = child.wait();
+        answer
+    };
+    let Some(answer) = read() else {
+        return Vec::new();
+    };
+    let mut reader = Reader::new(&answer);
+    let (Some(INFO), Some(length)) = (reader.u8(), reader.u64()) else {
+        return Vec::new();
+    };
+    let length = (length != u64::MAX).then(|| Duration::from_nanos(length));
+    let tracks = tracks::parse(&String::from_utf8_lossy(reader.rest()));
+    info_fields(length, &tracks)
+}
+
+/// The fields of a video of `length` with `tracks`: what is unknown is left
+/// out.
+pub fn info_fields(length: Option<Duration>, tracks: &[Track]) -> Vec<Field> {
+    let mut fields = Vec::new();
+    let mut add = |label, value| fields.push(Field { label, value });
+    if let Some(length) = length {
+        add("Length", clock(length, length >= HOUR));
+    }
+    if let Some(picture) = tracks.iter().find(|t| t.kind == Kind::Video) {
+        if let Some((width, height)) = picture.size {
+            add("Picture", format!("{width} × {height}"));
+        }
+        if let Some(fps) = picture.fps {
+            let rate = format!("{fps:.3}");
+            let rate = rate.trim_end_matches('0').trim_end_matches('.');
+            add("Frame rate", format!("{rate} fps"));
+        }
+        if let Some(codec) = &picture.codec {
+            add("Video", codec.clone());
+        }
+    }
+    for (label, kind) in [("Audio", Kind::Audio), ("Subtitles", Kind::Subtitles)] {
+        for track in tracks.iter().filter(|t| t.kind == kind) {
+            add(label, tracks::label(track));
+        }
+    }
+    fields
+}
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// The tag of the one message an info helper sends.
+const INFO: u8 = 0;
+
+/// A time in a video as `1:58:00`, or as `42:10` without `hours`.
+pub fn clock(time: Duration, hours: bool) -> String {
+    let seconds = time.as_secs();
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{}:{s:02}", seconds / 60)
+    }
+}
+
+/// The seconds a typed time stands for, read from the right: `2:23:10` is
+/// hours, minutes and seconds, `23:10` minutes and seconds, `45` seconds.
+/// Minutes and seconds after a larger unit stay below 60.
+pub fn seconds(typed: &str) -> Option<u32> {
+    let mut total: u32 = 0;
+    let mut parts = 0_u8;
+    for part in typed.trim().split(':') {
+        parts = parts.checked_add(1).filter(|parts| *parts <= 3)?;
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let number: u32 = part.parse().ok()?;
+        if parts > 1 && number >= 60 {
+            return None;
+        }
+        total = total.checked_mul(60)?.checked_add(number)?;
+    }
+    Some(total)
+}
+
+/// The helper's side of [`info`]: answers the path it is sent with the
+/// length of the video in nanoseconds, `u64::MAX` when unknown, and mpv's
+/// track list. A video that cannot be read gets no answer.
+pub fn serve_info() -> ExitCode {
+    let mut stdin = std::io::stdin();
+    let Ok(Some(path)) = helper::read_message(&mut stdin) else {
+        return ExitCode::FAILURE;
+    };
+    let Ok((length, tracks)) = probe(&helper::path_from(&path)) else {
+        return ExitCode::FAILURE;
+    };
+    let nanos = length.map_or(u64::MAX, |l| {
+        u64::try_from(l.as_nanos()).unwrap_or(u64::MAX)
+    });
+    let answer = Writer::new(INFO).u64(nanos).rest(tracks.as_bytes());
+    match helper::write_message(&mut std::io::stdout().lock(), &answer) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+/// The length and the track list of the video at `path`, as far as mpv
+/// tells them within [`INFO_WAIT`].
+fn probe(path: &Path) -> Result<(Option<Duration>, String), String> {
+    let (wakeup, woken) = channel();
+    let options = [
+        ("pause", "yes"),
+        ("aid", "no"),
+        ("osd-level", "0"),
+        ("video-rotate", "no"),
+    ];
+    let player = mpv()?.player(&options, wakeup)?;
+    player.load_file(path)?;
+    let (mut length, mut tracks) = (None, String::new());
+    let until = Instant::now().checked_add(INFO_WAIT);
+    loop {
+        let mut loaded = false;
+        while let Some(event) = player.next_event() {
+            match event {
+                PlayerEvent::Duration(known) => length = known.or(length),
+                // The list empties once the file ends.
+                PlayerEvent::Tracks(list) if !tracks::parse(&list).is_empty() => tracks = list,
+                PlayerEvent::Restarted => loaded = true,
+                PlayerEvent::Ended(Some(message)) => return Err(message),
+                PlayerEvent::Ended(None) => loaded = true,
+                _ => {}
+            }
+        }
+        let late = until.is_none_or(|until| Instant::now() >= until);
+        if loaded || late || (length.is_some() && !tracks.is_empty()) {
+            return Ok((length, tracks));
+        }
+        match woken.recv_timeout(POLL) {
+            Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err("mpv stopped".to_owned()),
+        }
+    }
+}
+
 /// What a playback reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
@@ -173,6 +350,10 @@ pub enum Report {
     Paused,
     /// The video cannot be played, with mpv's message or why mpv is missing.
     Failed(String),
+    /// What a track key took, to be told: `Audio 2/3: English`.
+    Note(String),
+    /// How long the video is.
+    Length(Duration),
 }
 
 /// Asks of the thread driving the player.
@@ -188,6 +369,8 @@ enum Ask {
     Pause(bool),
     Mute(bool),
     Seek(VideoStep),
+    /// Take the next track of the kind.
+    Track(Kind),
     Stop,
 }
 
@@ -318,6 +501,12 @@ impl Playback {
         self.ask(Ask::Seek(step));
     }
 
+    /// Takes the next track of `kind`, told by [`Report::Note`]. Asked before
+    /// the first frame, it waits for it.
+    pub fn next_track(&self, kind: Kind) {
+        self.ask(Ask::Track(kind));
+    }
+
     fn ask(&self, ask: Ask) {
         // The helper is gone after the end or a failure; nothing to ask then.
         let _ = self.asks.send(ask);
@@ -377,6 +566,11 @@ const MUTE: u8 = 2;
 const SEEK_SECONDS: u8 = 3;
 const SEEK_FRAMES: u8 = 4;
 const STOP: u8 = 5;
+const TRACK: u8 = 6;
+const SEEK_TO: u8 = 7;
+
+const AUDIO: u8 = 0;
+const SUBTITLES: u8 = 1;
 
 fn encode_ask(ask: &Ask) -> Vec<u8> {
     match ask {
@@ -392,6 +586,14 @@ fn encode_ask(ask: &Ask) -> Vec<u8> {
         Ask::Mute(muted) => Writer::new(MUTE).u8(u8::from(*muted)).done(),
         Ask::Seek(VideoStep::Seconds(seconds)) => Writer::new(SEEK_SECONDS).i32(*seconds).done(),
         Ask::Seek(VideoStep::Frames(frames)) => Writer::new(SEEK_FRAMES).i32(*frames).done(),
+        Ask::Seek(VideoStep::To(seconds)) => Writer::new(SEEK_TO).u32(*seconds).done(),
+        Ask::Track(kind) => Writer::new(TRACK)
+            .u8(if *kind == Kind::Subtitles {
+                SUBTITLES
+            } else {
+                AUDIO
+            })
+            .done(),
         // Never sent: the helper's own.
         Ask::Wake | Ask::Stop => Writer::new(STOP).done(),
     }
@@ -409,6 +611,12 @@ fn decode_ask(message: &[u8]) -> Option<Ask> {
         MUTE => Ask::Mute(reader.u8()? != 0),
         SEEK_SECONDS => Ask::Seek(VideoStep::Seconds(reader.i32()?)),
         SEEK_FRAMES => Ask::Seek(VideoStep::Frames(reader.i32()?)),
+        SEEK_TO => Ask::Seek(VideoStep::To(reader.u32()?)),
+        TRACK => Ask::Track(match reader.u8()? {
+            AUDIO => Kind::Audio,
+            SUBTITLES => Kind::Subtitles,
+            _ => return None,
+        }),
         STOP => Ask::Stop,
         _ => return None,
     })
@@ -419,6 +627,8 @@ const ENDED: u8 = 1;
 const SEEKED: u8 = 2;
 const FAILED: u8 = 3;
 const PAUSED: u8 = 4;
+const NOTE: u8 = 5;
+const LENGTH: u8 = 6;
 
 fn encode_report(report: &Report) -> Vec<u8> {
     match report {
@@ -429,6 +639,10 @@ fn encode_report(report: &Report) -> Vec<u8> {
         Report::Seeked => Writer::new(SEEKED).done(),
         Report::Paused => Writer::new(PAUSED).done(),
         Report::Failed(message) => Writer::new(FAILED).rest(message.as_bytes()),
+        Report::Note(text) => Writer::new(NOTE).rest(text.as_bytes()),
+        Report::Length(length) => Writer::new(LENGTH)
+            .u64(u64::try_from(length.as_nanos()).unwrap_or(u64::MAX))
+            .done(),
     }
 }
 
@@ -443,6 +657,8 @@ fn decode_report(message: &[u8]) -> Option<Report> {
         SEEKED => Report::Seeked,
         PAUSED => Report::Paused,
         FAILED => Report::Failed(String::from_utf8_lossy(reader.rest()).into_owned()),
+        NOTE => Report::Note(String::from_utf8_lossy(reader.rest()).into_owned()),
+        LENGTH => Report::Length(Duration::from_nanos(reader.u64()?)),
         _ => return None,
     })
 }
@@ -492,6 +708,10 @@ fn play(
     let mut drawn = false;
     // A seek asked before that.
     let mut early = None;
+    // The tracks of the file, as last listed.
+    let mut listed: Vec<Track> = Vec::new();
+    // Track keys pressed before the first frame.
+    let mut early_tracks = Vec::new();
     let mut seeking = None;
     let mut paused = paused;
     // Seeked, and not played on since: reaching the end then stays there,
@@ -533,6 +753,8 @@ fn play(
                     seeking = seek(step, Timing { position, ..timing }, at_end);
                 }
                 Ask::Seek(step) => early = Some(step),
+                Ask::Track(kind) if drawn => report(next_track(&player, &mut listed, kind)?),
+                Ask::Track(kind) => early_tracks.push(kind),
                 Ask::Stop => return Ok(()),
             }
         }
@@ -569,8 +791,22 @@ fn play(
                 }
                 PlayerEvent::Position(Some(at)) => position = at,
                 PlayerEvent::FrameLength(length) => timing.frame = length,
-                PlayerEvent::Duration(length) => timing.length = length,
-                event => size.update(&event),
+                PlayerEvent::Duration(length) => {
+                    timing.length = length;
+                    if let Some(length) = length {
+                        report(Report::Length(length));
+                    }
+                }
+                event => {
+                    if let PlayerEvent::Tracks(list) = &event {
+                        let tracks = tracks::parse(list);
+                        // The list empties once the file ends.
+                        if !tracks.is_empty() {
+                            listed = tracks;
+                        }
+                    }
+                    size.update(&event);
+                }
             }
         }
         ready |= player.frame_ready();
@@ -589,6 +825,9 @@ fn play(
             } else if seeking.is_none() && !paused {
                 jumped = false;
             }
+            for kind in early_tracks.drain(..) {
+                report(next_track(&player, &mut listed, kind)?);
+            }
             if let Some(step) = early.take() {
                 jumped = true;
                 paused |= matches!(step, VideoStep::Frames(_));
@@ -596,6 +835,24 @@ fn play(
             }
         }
     }
+}
+
+/// Plays the track of `kind` after the one playing; the subtitles have none
+/// after their last one. What it took is the report.
+fn next_track(player: &Player, listed: &mut [Track], kind: Kind) -> Result<Report, String> {
+    let subtitles = kind == Kind::Subtitles;
+    let choice = tracks::next(listed, kind, subtitles);
+    let id = choice.id.map(|id| id.to_string());
+    let value = match &id {
+        Some(id) => CString::new(id.as_str()).map_err(|e| e.to_string())?,
+        None => c"no".to_owned(),
+    };
+    // A file without sound keeps mpv's own choice.
+    if subtitles || choice.id.is_some() {
+        player.set(if subtitles { c"sid" } else { c"aid" }, &value)?;
+        tracks::select(listed, kind, choice.id);
+    }
+    Ok(Report::Note(choice.text))
 }
 
 /// Where the videos of Motion Photos are copied to play: the cache folder,
@@ -654,6 +911,7 @@ fn start_seek(
                 timing.position.saturating_sub(frame).saturating_sub(early)
             }
         }
+        VideoStep::To(seconds) => Duration::from_secs(u64::from(seconds)),
         VideoStep::Seconds(seconds) => {
             let by = Duration::from_secs(u64::from(seconds.unsigned_abs()));
             if seconds < 0 {

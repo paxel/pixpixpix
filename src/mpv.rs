@@ -153,7 +153,7 @@ const END_ID: u64 = 8;
 const DURATION_ID: u64 = 9;
 /// The `reply_userdata` of the observed track list, read for the codec of
 /// the video track.
-const CODEC_ID: u64 = 6;
+const TRACKS_ID: u64 = 6;
 
 type Handle = *mut c_void;
 type RenderContext = *mut c_void;
@@ -295,8 +295,9 @@ pub enum PlayerEvent {
     /// Playback reached the end and stays there, paused on the last frame, or
     /// left it again; only with `keep-open`.
     EndReached(bool),
-    /// The codec of the video track, as `h264`.
-    Codec(String),
+    /// The tracks of the file changed: mpv's track list as JSON text, read
+    /// with [`crate::tracks::parse`].
+    Tracks(String),
     /// The file asks for its picture to be turned clockwise by these
     /// degrees, which [`Player::render`] does not do.
     Rotation(u32),
@@ -395,7 +396,7 @@ impl Mpv {
             ))?;
             self.check((self.observe)(
                 handle,
-                CODEC_ID,
+                TRACKS_ID,
                 c"track-list".as_ptr(),
                 FORMAT_STRING,
             ))?;
@@ -542,7 +543,7 @@ impl Player {
                     Some(PlayerEvent::EndReached(reached))
                 }
                 EVENT_PROPERTY_CHANGE
-                    if !event.data.is_null() && event.reply_userdata == CODEC_ID =>
+                    if !event.data.is_null() && event.reply_userdata == TRACKS_ID =>
                 {
                     let property = &*event.data.cast::<EventProperty>();
                     // A string property's data points to the string.
@@ -550,10 +551,7 @@ impl Player {
                         .then(|| *property.data.cast::<*const c_char>())
                         .filter(|text| !text.is_null())
                         .map(|text| CStr::from_ptr(text).to_string_lossy().into_owned());
-                    // The list empties once the file ends; the codec stays
-                    // as last known then.
-                    let codec = text.as_deref().and_then(video_codec);
-                    Some(codec.map_or(PlayerEvent::Other, PlayerEvent::Codec))
+                    Some(text.map_or(PlayerEvent::Other, PlayerEvent::Tracks))
                 }
                 EVENT_PROPERTY_CHANGE if !event.data.is_null() => {
                     let property = &*event.data.cast::<EventProperty>();
@@ -645,17 +643,6 @@ impl Drop for Player {
             (self.mpv.terminate_destroy)(self.handle);
         }
     }
-}
-
-/// The codec of the first video track in mpv's track list, which a string
-/// property gives as JSON: `[{"id":1,"type":"video",…,"codec":"h264",…}]`.
-fn video_codec(track_list: &str) -> Option<String> {
-    let track = track_list
-        .split("{\"id\":")
-        .find(|track| track.contains("\"type\":\"video\""))?;
-    let (_, rest) = track.split_once("\"codec\":\"")?;
-    let (codec, _) = rest.split_once('"')?;
-    Some(codec.to_owned())
 }
 
 fn c_string(text: &str) -> Result<CString, String> {

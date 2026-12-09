@@ -10,8 +10,9 @@ use egui::{Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 
 use crate::core::{
     About, BinPreview, Cat, DefaultRow, Defaults, DirColumn, EditsView, Event, ExportView, Focus,
-    InnerImages, Key, KeyHint, KeyPress, MetadataView, MotionKind, Notice, Points, Region, Screen,
-    Thumb, Toggle, TrashSection, Video, VideoStep, View, Zoom, unturned,
+    InnerImages, JUMP_FORMAT_ERROR, JumpView, Key, KeyHint, KeyPress, MetadataView, MotionKind,
+    Note, Notice, Points, Region, Screen, Thumb, Toggle, TrashSection, Video, VideoStep, View,
+    Zoom, unturned,
 };
 use crate::decode::DecodedImage;
 use crate::folder;
@@ -61,6 +62,9 @@ const THUMB_HEIGHT: f32 = 64.0;
 const OPEN_HINT: &str = "Press O to open it in another app";
 /// The label of the cache size in the settings screen.
 const CACHE_LABEL: &str = "Cached images per side";
+/// The labels of the slideshow's times in the settings screen.
+const SLIDE_LABEL: &str = "Seconds per photo";
+const BLEND_LABEL: &str = "Seconds of blend";
 /// The labels of the external apps in the settings screen.
 const IMAGE_APP_LABEL: &str = "App for images";
 const VIDEO_APP_LABEL: &str = "App for videos";
@@ -184,6 +188,8 @@ fn map_key(key: egui::Key) -> Option<Key> {
         egui::Key::Questionmark => Key::Question,
         egui::Key::U => Key::U,
         egui::Key::T => Key::T,
+        egui::Key::A => Key::A,
+        egui::Key::J => Key::J,
         _ => return None,
     })
 }
@@ -196,6 +202,10 @@ pub fn show(ui: &mut egui::Ui, view: &View, textures: &mut Textures) -> Vec<Even
         ui.ctx().request_repaint_after(wait);
     }
     let mut events = Vec::new();
+    if view.show.is_some() {
+        show_alone(ui, view, textures, &mut events);
+        return events;
+    }
     egui::Panel::bottom("key_line")
         .resizable(false)
         .show_separator_line(false)
@@ -291,6 +301,9 @@ pub fn show(ui: &mut egui::Ui, view: &View, textures: &mut Textures) -> Vec<Even
                     if let Some(video) = &view.video {
                         show_video(ui, video, path, view.toolbar.is_none(), &mut events);
                     }
+                    if let Some(jump) = &view.jump {
+                        show_jump(ui, jump, &mut events);
+                    }
                 }
                 Screen::Error { path, message } => {
                     show_error(ui, path.as_deref(), message, &mut events);
@@ -330,12 +343,163 @@ pub fn show(ui: &mut egui::Ui, view: &View, textures: &mut Textures) -> Vec<Even
     events
 }
 
+/// How long a note over the picture is fully seen, and how long it fades
+/// after that, in seconds.
+const NOTE_SEEN: f64 = 1.5;
+const NOTE_FADE: f64 = 0.5;
+
+/// Movie mode: the picture alone on black, as large as the screen allows,
+/// and the note of the last key over it for a moment.
+fn show_alone(ui: &mut egui::Ui, view: &View, textures: &mut Textures, events: &mut Vec<Event>) {
+    if view.show.is_some_and(|show| show.keys) {
+        egui::Panel::bottom("show_keys")
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(BACKGROUND).inner_margin(6.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (index, hint) in view.key_line.keys.iter().enumerate() {
+                        show_hint(ui, index, hint, events);
+                        ui.add_space(12.0);
+                    }
+                });
+            });
+    }
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE.fill(Color32::BLACK))
+        .show(ui, |ui| {
+            let area = ui.max_rect();
+            if let Screen::Image { path, image } = &view.screen {
+                let texture = textures.get(ui.ctx(), path, image);
+                let rect = filling(area, image.width as f32, image.height as f32);
+                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
+                let name = folder::file_name(path);
+                ui.allocate_rect(rect, egui::Sense::hover())
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
+            }
+            // The photo the slideshow leaves, over the one it goes to.
+            if let Some(blend) = &view.blend {
+                let texture = textures.get(ui.ctx(), &blend.path, &blend.image);
+                let size = (blend.image.width as f32, blend.image.height as f32);
+                let rect = filling(area, size.0, size.1);
+                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                let tint = Color32::WHITE.gamma_multiply(blend.opacity.clamp(0.0, 1.0));
+                ui.painter().image(texture.id(), rect, uv, tint);
+            }
+            if let Some(note) = &view.note {
+                show_note(ui, note, area);
+            }
+            if let Some(jump) = &view.jump {
+                show_jump(ui, jump, events);
+            }
+        });
+}
+
+/// The field of the time to jump to, in the middle of the picture. It has
+/// the keyboard while it shows: `Return` jumps, `Esc` or a click elsewhere
+/// closes it.
+fn show_jump(ui: &mut egui::Ui, jump: &JumpView, events: &mut Vec<Event>) {
+    let area = ui.max_rect();
+    let rect = egui::Rect::from_center_size(area.center(), egui::vec2(320.0, 84.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        egui::Frame::NONE
+            .fill(ANIMATED_BADGE)
+            .corner_radius(6.0)
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let label = ui.label(RichText::new(JUMP_LABEL).color(TEXT));
+                    // Read before the field takes them.
+                    let (enter, escape) = ui.input(|i| {
+                        (
+                            i.key_pressed(egui::Key::Enter),
+                            i.key_pressed(egui::Key::Escape),
+                        )
+                    });
+                    let mut typed = jump.text.clone();
+                    let field = ui
+                        .add(egui::TextEdit::singleline(&mut typed).desired_width(100.0))
+                        .labelled_by(label.id);
+                    if typed != jump.text {
+                        events.push(Event::JumpEdited(typed));
+                    }
+                    if enter {
+                        events.push(Event::JumpEntered);
+                    } else if escape || field.clicked_elsewhere() {
+                        events.push(Event::JumpClosed);
+                    }
+                    // `Return` takes the keyboard from the field; what is no
+                    // time is typed on.
+                    if !field.has_focus() {
+                        field.request_focus();
+                    }
+                });
+                if jump.error {
+                    ui.label(RichText::new(JUMP_FORMAT_ERROR).color(ERROR_TEXT));
+                }
+            });
+    });
+}
+
+/// The label of the field of the time to jump to.
+const JUMP_LABEL: &str = "Jump to";
+
+/// The largest rectangle of the proportions `width` to `height` inside
+/// `area`, centred; `area` itself for a picture without a size.
+fn filling(area: egui::Rect, width: f32, height: f32) -> egui::Rect {
+    if width <= 0.0 || height <= 0.0 {
+        return area;
+    }
+    let scale = (area.width() / width).min(area.height() / height);
+    egui::Rect::from_center_size(area.center(), egui::vec2(width * scale, height * scale))
+}
+
+/// A note over the lower part of the picture: seen for a moment, then it
+/// fades, unless it stays.
+fn show_note(ui: &mut egui::Ui, note: &Note, area: egui::Rect) {
+    let now = ui.input(|i| i.time);
+    let id = egui::Id::unique("note over the picture since");
+    // When this note was first drawn.
+    let since = match ui.data(|d| d.get_temp::<(u64, f64)>(id)) {
+        Some((serial, since)) if serial == note.serial => since,
+        _ => {
+            ui.data_mut(|d| d.insert_temp(id, (note.serial, now)));
+            now
+        }
+    };
+    let opacity = if note.stays {
+        1.0
+    } else {
+        let left = 1.0 - (now - since - NOTE_SEEN) / NOTE_FADE;
+        if left <= 0.0 {
+            return;
+        }
+        ui.ctx().request_repaint();
+        left.min(1.0) as f32
+    };
+    let at = egui::pos2(area.center().x, area.max.y - area.height() / 8.0);
+    let rect = egui::Rect::from_center_size(at, egui::vec2(area.width(), 40.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        ui.set_opacity(opacity);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new(&note.text)
+                    .color(TEXT)
+                    .background_color(ANIMATED_BADGE)
+                    .size(22.0),
+            );
+        });
+    });
+}
+
 /// Whether `path` is drawn by `view`, so its texture is still needed. While
 /// the overview is open every texture may be; the thumbnails the core drops
 /// go with their pixels.
 fn shown(view: &View, path: &Path) -> bool {
     let current = matches!(&view.screen, Screen::Image { path: p, .. } if p == path);
-    current || view.overview.is_some() || view.band.iter().any(|t| t.path == path)
+    let blending = view.blend.as_ref().is_some_and(|b| b.path == path);
+    current || blending || view.overview.is_some() || view.band.iter().any(|t| t.path == path)
 }
 
 /// The files around the current one as small thumbs, the current one in the
@@ -781,6 +945,24 @@ fn settings_body(
             ui.add(egui::Slider::new(
                 &mut changed.cache_per_side,
                 settings::CACHE_PER_SIDE,
+            ))
+            .labelled_by(label.id);
+            ui.end_row();
+        });
+    });
+    settings_section(ui, "Slideshow", |ui| {
+        settings_grid(ui, "slideshow", |ui| {
+            let label = ui.label(RichText::new(SLIDE_LABEL).color(TEXT));
+            ui.add(egui::Slider::new(
+                &mut changed.slide_seconds,
+                settings::SLIDE_SECONDS,
+            ))
+            .labelled_by(label.id);
+            ui.end_row();
+            let label = ui.label(RichText::new(BLEND_LABEL).color(TEXT));
+            ui.add(egui::Slider::new(
+                &mut changed.blend_seconds,
+                settings::BLEND_SECONDS,
             ))
             .labelled_by(label.id);
             ui.end_row();
@@ -1365,6 +1547,9 @@ fn show_key_line(ui: &mut egui::Ui, view: &View, events: &mut Vec<Event>) {
             };
             ui.label(RichText::new(text).color(NOTICE_TEXT));
         }
+        if let Some(note) = &view.note {
+            ui.label(RichText::new(&note.text).color(NOTICE_TEXT));
+        }
         let shown = match &view.screen {
             Screen::Image { path, .. } | Screen::Loading { path } => Some(path.as_path()),
             Screen::Error { path, .. } => path.as_deref(),
@@ -1610,7 +1795,7 @@ fn show_video(
         // A row in the middle, above the place of the error.
         let rect = egui::Rect::from_center_size(
             egui::pos2(area.center().x, area.max.y - 78.0),
-            egui::vec2(VIDEO_STEPS.len() as f32 * 72.0, 32.0),
+            egui::vec2(VIDEO_STEPS.len() as f32 * 72.0 + 96.0, 32.0),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.horizontal(|ui| {
@@ -1621,6 +1806,12 @@ fn show_video(
                     if ui.add(button).clicked() {
                         events.push(Event::StepVideo(step));
                     }
+                }
+                let button = egui::Button::new(RichText::new("Jump to…").color(TEXT))
+                    .fill(ANIMATED_BADGE)
+                    .min_size(egui::vec2(88.0, 28.0));
+                if ui.add(button).clicked() {
+                    events.push(Event::OpenJump);
                 }
             });
         });

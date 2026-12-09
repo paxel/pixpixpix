@@ -12,6 +12,7 @@ use crate::metadata::{Metadata, Strip};
 use crate::rotate::Rotation;
 use crate::settings::Settings;
 use crate::startup::NoFile;
+use crate::tracks::Kind;
 use crate::{associations, folder};
 
 mod edits;
@@ -74,6 +75,8 @@ pub enum Key {
     Question,
     U,
     T,
+    A,
+    J,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -289,11 +292,29 @@ pub enum Event {
     },
     /// A step button of the video was clicked.
     StepVideo(VideoStep),
+    /// "Jump to…" of the video was clicked.
+    OpenJump,
+    /// The time to jump to was typed.
+    JumpEdited(String),
+    /// `Return` in the field of the time to jump to.
+    JumpEntered,
+    /// The field of the time to jump to was left without `Return`.
+    JumpClosed,
     /// The [`Command::SeekVideo`] running on the video at the path drew its
     /// frame, or failed.
     VideoSeeked(PathBuf),
     /// A jump past the end paused the video at the path on its last frame.
     VideoPaused(PathBuf),
+    /// The video at the path is this long.
+    VideoLength {
+        path: PathBuf,
+        length: Duration,
+    },
+    /// The video at the path took another track; the text names it.
+    VideoNote {
+        path: PathBuf,
+        text: String,
+    },
     /// The file a [`Command::FindMotion`] looked at is a Motion Photo; other
     /// files are not reported.
     MotionPhoto(PathBuf),
@@ -377,6 +398,8 @@ pub enum VideoStep {
     Seconds(i32),
     /// Back or forward by frames; one at a time in [`Command::SeekVideo`].
     Frames(i32),
+    /// To this many seconds from the start.
+    To(u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -507,6 +530,8 @@ pub enum Command {
     ResumeVideo,
     /// Mute the playing video, or turn its sound back on.
     MuteVideo(bool),
+    /// Play the next track of the kind, answered by [`Event::VideoNote`].
+    NextTrack(Kind),
     /// The video player is no longer needed; it reports nothing more.
     StopVideo,
     /// Find out whether the JPEG is a Motion Photo, answered by
@@ -692,6 +717,8 @@ fn key_named(name: &str) -> Option<Key> {
         "?" => Key::Question,
         "U" => Key::U,
         "T" => Key::T,
+        "A" => Key::A,
+        "J" => Key::J,
         _ => return None,
     })
 }
@@ -931,7 +958,7 @@ const MOTION_KEYS: KeyHint = KeyHint {
 
 /// Image view keys of a video, listed after the first; they say what a press
 /// does now.
-fn video_keys(video: &Video) -> [KeyHint; 5] {
+fn video_keys(video: &Video) -> [KeyHint; 8] {
     [
         KeyHint {
             keys: "Space",
@@ -956,6 +983,18 @@ fn video_keys(video: &Video) -> [KeyHint; 5] {
         KeyHint {
             keys: "Alt+Left/Right",
             action: "frame",
+        },
+        KeyHint {
+            keys: "Shift+G",
+            action: "jump to time",
+        },
+        KeyHint {
+            keys: "A",
+            action: "audio track",
+        },
+        KeyHint {
+            keys: "J",
+            action: "subtitles",
         },
     ]
 }
@@ -1045,6 +1084,78 @@ const BAND_KEYS: &[KeyHint] = &[
         action: "hide preloaded files",
     },
 ];
+
+/// What `Esc` and `?` do in movie mode and the slideshow, listed last.
+const SHOW_KEYS: [KeyHint; 2] = [
+    KeyHint {
+        keys: "?",
+        action: "hide keys",
+    },
+    KeyHint {
+        keys: "Esc",
+        action: "leave",
+    },
+];
+
+/// The keys of movie mode; they say what a press does now.
+fn film_keys(playing: bool, muted: bool) -> Vec<KeyHint> {
+    let mut keys = vec![
+        KeyHint {
+            keys: "Space",
+            action: if playing { "pause" } else { "play" },
+        },
+        KeyHint {
+            keys: "M",
+            action: if muted { "unmute" } else { "mute" },
+        },
+        KeyHint {
+            keys: "Left/Right",
+            action: "10 s",
+        },
+        KeyHint {
+            keys: if cfg!(target_os = "macos") {
+                "Cmd+Left/Right"
+            } else {
+                "Ctrl+Left/Right"
+            },
+            action: "30 s",
+        },
+        KeyHint {
+            keys: "Alt+Left/Right",
+            action: "frame",
+        },
+        KeyHint {
+            keys: "Shift+G",
+            action: "jump to time",
+        },
+        KeyHint {
+            keys: "A",
+            action: "audio track",
+        },
+        KeyHint {
+            keys: "J",
+            action: "subtitles",
+        },
+    ];
+    keys.extend(SHOW_KEYS);
+    keys
+}
+
+/// The keys of the slideshow; they say what a press does now.
+fn slides_keys(paused: bool) -> Vec<KeyHint> {
+    let mut keys = vec![
+        KeyHint {
+            keys: "Space",
+            action: if paused { "go on" } else { "pause" },
+        },
+        KeyHint {
+            keys: "Left/Right",
+            action: "previous/next",
+        },
+    ];
+    keys.extend(SHOW_KEYS);
+    keys
+}
 
 /// Band keys while the dir column is open.
 const BAND_TAB_TO_COLUMN: KeyHint = KeyHint {
@@ -1385,6 +1496,69 @@ pub struct Video {
     pub error: Option<String>,
 }
 
+/// What a key did to the video, told in words: the track it took, or where
+/// the film stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub text: String,
+    /// Counts the notes, so one that says the same again is told anew.
+    pub serial: u64,
+    /// Over the picture it does not fade: the film is paused.
+    pub stays: bool,
+}
+
+/// The field of the time to jump to in a video.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JumpView {
+    /// What is typed; the position of the video at first.
+    pub text: String,
+    /// `Return` found no time in it.
+    pub error: bool,
+}
+
+/// What the field of the time to jump to says of a text that is no time.
+pub const JUMP_FORMAT_ERROR: &str = "Enter the time as 1:23:45, 23:45 or 45";
+
+/// What shows alone on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShowKind {
+    /// Movie mode: the video plays.
+    Film,
+    /// The slideshow: the photos of the folder, one after the other.
+    Slides,
+}
+
+/// The photo the slideshow leaves, drawn over the one it goes to while the
+/// two blend.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blend {
+    pub path: PathBuf,
+    pub image: DecodedImage,
+    /// From 1, all of it, down to 0.
+    pub opacity: f32,
+}
+
+/// The slideshow while it runs.
+#[derive(Debug, Default)]
+struct Slides {
+    /// `Space` holds the photo shown.
+    paused: bool,
+    /// The first tick with the photo shown on screen; absent before it.
+    since: Option<Instant>,
+    /// The photo left, while it blends out.
+    before: Option<Blend>,
+    /// When the photo shown gives way, from the last tick.
+    next_in: Duration,
+}
+
+/// The picture alone on the screen, fullscreen: nothing else is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShowView {
+    pub kind: ShowKind,
+    /// `?` shows the key line with the keys of the mode.
+    pub keys: bool,
+}
+
 /// Which of the images of a multi-image file is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InnerImages {
@@ -1598,6 +1772,14 @@ pub struct View {
     pub export: Option<ExportView>,
     /// While the metadata view is open: the metadata of the current file.
     pub metadata: Option<MetadataView>,
+    /// What the last key did to the video, until the next key.
+    pub note: Option<Note>,
+    /// While movie mode shows the picture alone.
+    pub show: Option<ShowView>,
+    /// While the time to jump to in the video is asked for.
+    pub jump: Option<JumpView>,
+    /// While two photos of the slideshow blend: the one that goes.
+    pub blend: Option<Blend>,
 }
 
 pub struct Core {
@@ -1693,6 +1875,14 @@ pub struct Core {
     parked: Option<Event>,
     /// The metadata view, while it is open.
     info: Option<Info>,
+    /// How many notes were told.
+    notes: u64,
+    /// What shows alone on the screen, if anything.
+    show: Option<ShowKind>,
+    /// The slideshow, while it is what shows alone.
+    slides: Slides,
+    /// `?` showed the keys of what shows alone; hidden again on every start.
+    show_keys: bool,
 }
 
 /// The video of the main area.
@@ -1715,6 +1905,8 @@ struct CurrentVideo {
     pending: Option<VideoStep>,
     /// Where the frame shown is, from the start.
     position: Duration,
+    /// How long the video is, once its player told.
+    length: Option<Duration>,
 }
 
 impl CurrentVideo {
@@ -1726,6 +1918,7 @@ impl CurrentVideo {
         let (now, left) = match self.pending.take()? {
             VideoStep::Seconds(0) | VideoStep::Frames(0) => return None,
             VideoStep::Seconds(s) => (VideoStep::Seconds(s), None),
+            VideoStep::To(s) => (VideoStep::To(s), None),
             VideoStep::Frames(f) => {
                 let one = f.signum();
                 let rest = f.saturating_sub(one);
@@ -1747,6 +1940,7 @@ impl VideoStep {
         match self {
             Self::Seconds(s) => Self::Seconds(s.saturating_neg()),
             Self::Frames(f) => Self::Frames(f.saturating_neg()),
+            Self::To(s) => Self::To(s),
         }
     }
 }
@@ -1851,6 +2045,10 @@ impl Core {
                 crop: None,
                 export: None,
                 metadata: None,
+                note: None,
+                show: None,
+                jump: None,
+                blend: None,
             },
             screen,
             band: Vec::new(),
@@ -1892,6 +2090,10 @@ impl Core {
             dialog: None,
             parked: None,
             info: None,
+            notes: 0,
+            show: None,
+            slides: Slides::default(),
+            show_keys: false,
         };
         (core, commands)
     }
@@ -1920,6 +2122,7 @@ impl Core {
         commands.extend(self.sync_inner());
         commands.extend(self.sync_motion());
         commands.extend(self.sync_video());
+        commands.extend(self.sync_show());
         commands.extend(self.sync_info());
         self.publish();
         commands
@@ -2024,7 +2227,7 @@ impl Core {
             Event::Tick(now) => {
                 self.tick(now);
                 self.fly_cat(now);
-                Vec::new()
+                self.slide_tick(now)
             }
             Event::Seed(seed) => {
                 // Zero would stay zero.
@@ -2056,7 +2259,44 @@ impl Core {
             Event::VideoEnded(path) => self.video_stopped(&path, None),
             Event::VideoFailed { path, message } => self.video_stopped(&path, Some(message)),
             Event::StepVideo(step) => self.step_video(step),
+            Event::OpenJump => {
+                self.open_jump();
+                Vec::new()
+            }
+            Event::JumpEdited(text) => {
+                if let Some(jump) = self.view.jump.as_mut() {
+                    *jump = JumpView { text, error: false };
+                }
+                Vec::new()
+            }
+            Event::JumpEntered => self.jump(),
+            Event::JumpClosed => {
+                self.view.jump = None;
+                Vec::new()
+            }
             Event::VideoSeeked(path) => self.video_seeked(&path),
+            Event::VideoLength { path, length } => {
+                if let Some(video) = self
+                    .video
+                    .as_mut()
+                    .filter(|v| v.started && v.source == path)
+                {
+                    video.length = Some(length);
+                }
+                Vec::new()
+            }
+            Event::VideoNote { path, text } => {
+                if let Some(video) = self
+                    .video
+                    .as_ref()
+                    .filter(|v| v.started && v.source == path)
+                {
+                    // Over a paused film it stays, as where it stands did.
+                    let stays = self.show.is_some() && !video.playing;
+                    self.tell(text, stays);
+                }
+                Vec::new()
+            }
             Event::VideoPaused(path) => {
                 if let Some(video) = self
                     .video
@@ -2064,6 +2304,7 @@ impl Core {
                     .filter(|v| v.started && v.source == path)
                 {
                     video.playing = false;
+                    self.film_note();
                 }
                 Vec::new()
             }
@@ -2179,10 +2420,17 @@ impl Core {
             index: inner.index,
             count: inner.count,
         });
-        self.view.next_frame_in = match &self.animation {
+        let frame_in = match &self.animation {
             Some(Animation::Playing { next_in, .. }) => Some(*next_in),
             _ => None,
         };
+        let running = self.show == Some(ShowKind::Slides) && !self.slides.paused;
+        let slide_in = running.then_some(self.slides.next_in);
+        self.view.next_frame_in = match (frame_in, slide_in) {
+            (Some(frame), Some(slide)) => Some(frame.min(slide)),
+            (frame, slide) => frame.or(slide),
+        };
+        self.view.blend = self.slides.before.clone();
         // A still of a Live Photo or Motion Photo shows no player.
         self.view.video = match &self.video {
             Some(video) if !video.motion || video.started || video.error.is_some() => Some(Video {
@@ -2197,6 +2445,14 @@ impl Core {
             _ => None,
         };
         self.view.motion = shown.and_then(|path| self.motion_kind(path));
+        self.view.show = self.show.map(|kind| ShowView {
+            kind,
+            keys: self.show_keys,
+        });
+        // The field goes with its video.
+        if !self.jumpable() {
+            self.view.jump = None;
+        }
         (self.view.screen, self.view.band) = (self.screen.clone(), self.band.clone());
         for thumb in &mut self.view.band {
             thumb.animated = thumb.image.is_some() && self.animated.contains(&thumb.path);
@@ -2288,6 +2544,17 @@ impl Core {
         keys.retain(|k| *k != HIDE_HINTS_KEY);
         if hideable {
             keys.push(HIDE_HINTS_KEY);
+        }
+        // What shows alone has its own keys, whatever the image view lists.
+        match self.show {
+            Some(ShowKind::Film) => {
+                let (playing, muted) = (self.video.as_ref().is_some_and(|v| v.playing), self.muted);
+                self.view.key_line.keys = film_keys(playing, muted);
+            }
+            Some(ShowKind::Slides) => {
+                self.view.key_line.keys = slides_keys(self.slides.paused);
+            }
+            None => {}
         }
         self.publish_edits();
         self.publish_info();
@@ -2435,6 +2702,7 @@ impl Core {
             seeking: false,
             pending: None,
             position: Duration::ZERO,
+            length: None,
         });
         match std::mem::replace(&mut self.video, new) {
             Some(CurrentVideo { started: true, .. }) => vec![Command::StopVideo],
@@ -2501,6 +2769,317 @@ impl Core {
         commands
     }
 
+    /// Plays the next track of `kind` of the video shown. A video never
+    /// started gets a paused player first.
+    fn next_track(&mut self, kind: Kind) -> Vec<Command> {
+        let muted = self.muted;
+        let Some(video) = self.video.as_mut().filter(|v| !v.motion) else {
+            return Vec::new();
+        };
+        let mut commands = Vec::new();
+        if !video.started {
+            video.started = true;
+            video.error = None;
+            commands.push(Command::PlayVideo {
+                path: video.source.clone(),
+                muted,
+                paused: true,
+            });
+        }
+        commands.push(Command::NextTrack(kind));
+        commands
+    }
+
+    /// Tells `text` until the next key.
+    fn tell(&mut self, text: String, stays: bool) {
+        self.notes = self.notes.wrapping_add(1);
+        self.view.note = Some(Note {
+            text,
+            serial: self.notes,
+            stays,
+        });
+    }
+
+    /// `Shift`+`F`: the picture alone on the screen. On a video that is
+    /// movie mode, the film playing; on a photo the slideshow of its folder.
+    /// Not while the tools are open, edits are unsaved or anything but the
+    /// image view shows.
+    fn enter_show(&mut self) -> Vec<Command> {
+        if self.view.overview.is_some()
+            || self.toolbar_open
+            || self.has_unsaved()
+            || self.rotation != Rotation::None
+        {
+            return Vec::new();
+        }
+        let mut commands = match self
+            .video
+            .as_ref()
+            .map(|v| (v.motion, v.started, v.playing))
+        {
+            Some((false, _, true)) => Vec::new(),
+            Some((false, _, false)) => self.toggle_play(),
+            // The video of a Live Photo or Motion Photo plays.
+            Some((true, true, _)) => return Vec::new(),
+            Some((true, false, _)) | None => {
+                let photo = matches!(&self.screen, Screen::Image { path, .. } if Some(path) == self.current.as_ref());
+                if !photo {
+                    return Vec::new();
+                }
+                self.show = Some(ShowKind::Slides);
+                self.slides = Slides::default();
+                Vec::new()
+            }
+        };
+        if self.show.is_none() {
+            self.show = Some(ShowKind::Film);
+        }
+        self.show_keys = false;
+        // The keys go to the picture, and are the image view's again after.
+        self.set_focus(Focus::Image);
+        if !self.view.fullscreen {
+            commands.push(Command::SetFullscreen(true));
+        }
+        commands
+    }
+
+    /// Leaves movie mode or the slideshow; the window goes back to what `f`
+    /// made it.
+    fn leave_show(&mut self) -> Vec<Command> {
+        self.slides = Slides::default();
+        if self.show.take().is_none() || self.view.fullscreen {
+            return Vec::new();
+        }
+        vec![Command::SetFullscreen(false)]
+    }
+
+    /// Movie mode ends with its film: played to the end, failed or gone. The
+    /// slideshow ends when no file is left to show.
+    fn sync_show(&mut self) -> Vec<Command> {
+        let over = match self.show {
+            Some(ShowKind::Film) => !self.video.as_ref().is_some_and(|v| v.started),
+            Some(ShowKind::Slides) => self.current.is_none(),
+            None => false,
+        };
+        if over {
+            return self.leave_show();
+        }
+        Vec::new()
+    }
+
+    /// The keys of the slideshow; every other key does nothing there.
+    fn slides_key(&mut self, key: KeyPress) -> Vec<Command> {
+        let commands = match (key.key, key.command) {
+            (Key::Q, true) => vec![Command::Quit],
+            (Key::Escape, false) => self.leave_show(),
+            (Key::F, false) if key.shift => self.leave_show(),
+            (Key::Space, false) => {
+                self.slides.paused = !self.slides.paused;
+                // The time starts anew once it runs again.
+                self.slides.since = None;
+                self.slides.next_in = Duration::ZERO;
+                if self.slides.paused {
+                    self.slides.before = None;
+                }
+                Vec::new()
+            }
+            (Key::Question, false) => {
+                self.show_keys = !self.show_keys;
+                Vec::new()
+            }
+            (Key::Left | Key::Right, false) => {
+                // At once: no blend, and the time starts anew.
+                self.slides.before = None;
+                self.slides.since = None;
+                self.slides.next_in = Duration::ZERO;
+                match self.slide(key.key == Key::Right) {
+                    Some(path) => self.go_to(path),
+                    None => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        };
+        // A slideshow held says so.
+        if self.show.is_some() && self.slides.paused {
+            self.tell("paused".to_owned(), true);
+        }
+        commands
+    }
+
+    /// The photo the slideshow shows after the current one, or before it:
+    /// the next file of the folder that is no video and not known to be
+    /// broken, the first after the last. None when there is no other.
+    fn slide(&self, forward: bool) -> Option<PathBuf> {
+        let at = self
+            .current
+            .as_ref()
+            .and_then(|c| self.files.iter().position(|f| f == c))?;
+        let shows = |file: &&PathBuf| {
+            !folder::is_video(file) && !matches!(self.cache.get(*file), Some(Err(_)))
+        };
+        let (after, before) = (
+            self.files.get(at.saturating_add(1)..)?,
+            self.files.get(..at)?,
+        );
+        if forward {
+            after.iter().chain(before).find(shows).cloned()
+        } else {
+            before
+                .iter()
+                .rev()
+                .chain(after.iter().rev())
+                .find(shows)
+                .cloned()
+        }
+    }
+
+    /// The slideshow on a tick: the photo shown blends in, stays, and gives
+    /// way to the next. A file that cannot be shown gives way at once.
+    fn slide_tick(&mut self, now: Instant) -> Vec<Command> {
+        if self.show != Some(ShowKind::Slides) || self.slides.paused {
+            return Vec::new();
+        }
+        let shown = match (&self.screen, &self.current) {
+            (Screen::Image { path, image }, Some(current)) if path == current => {
+                Some((path.clone(), image.clone()))
+            }
+            (Screen::Error { .. }, _) => None,
+            // Still decoding; the photo before stays meanwhile.
+            _ => return Vec::new(),
+        };
+        let blend = Duration::from_secs(u64::from(self.view.settings.blend_seconds));
+        let stay = Duration::from_secs(u64::from(self.view.settings.slide_seconds));
+        let age = now.saturating_duration_since(*self.slides.since.get_or_insert(now));
+        if let Some(before) = self.slides.before.as_mut() {
+            if age >= blend || blend.is_zero() {
+                self.slides.before = None;
+            } else {
+                before.opacity = 1.0 - age.as_secs_f32() / blend.as_secs_f32();
+            }
+        }
+        let whole = blend.saturating_add(stay);
+        if shown.is_some() && age < whole {
+            self.slides.next_in = if self.slides.before.is_some() {
+                Duration::ZERO
+            } else {
+                whole.saturating_sub(age)
+            };
+            return Vec::new();
+        }
+        let Some(next) = self.slide(true) else {
+            // The only photo stays.
+            self.slides.next_in = stay;
+            self.slides.since = Some(now);
+            return Vec::new();
+        };
+        if let Some((path, image)) = shown.filter(|_| !blend.is_zero()) {
+            self.slides.before = Some(Blend {
+                path,
+                image,
+                opacity: 1.0,
+            });
+        }
+        self.slides.since = None;
+        self.slides.next_in = Duration::ZERO;
+        self.go_to(next)
+    }
+
+    /// The keys of movie mode; every other key does nothing there.
+    fn film_key(&mut self, key: KeyPress) -> Vec<Command> {
+        let commands = match (key.key, key.command) {
+            (Key::Q, true) => vec![Command::Quit],
+            (Key::Escape, false) => self.leave_show(),
+            (Key::F, false) if key.shift => self.leave_show(),
+            (Key::Space, false) => self.toggle_play(),
+            (Key::M, false) => self.toggle_mute(),
+            (Key::A, false) => self.next_track(Kind::Audio),
+            (Key::J, false) => self.next_track(Kind::Subtitles),
+            (Key::G, false) if key.shift => {
+                self.open_jump();
+                Vec::new()
+            }
+            (Key::Question, false) => {
+                self.show_keys = !self.show_keys;
+                Vec::new()
+            }
+            (Key::Left | Key::Right, _) => {
+                let step = match (key.alt, key.command) {
+                    (true, _) => VideoStep::Frames(1),
+                    (false, true) => VideoStep::Seconds(30),
+                    (false, false) => VideoStep::Seconds(10),
+                };
+                self.step_video(if key.key == Key::Right {
+                    step
+                } else {
+                    step.back()
+                })
+            }
+            _ => Vec::new(),
+        };
+        // A paused film says where it stands.
+        if self.video.as_ref().is_some_and(|v| !v.playing) {
+            self.film_note();
+        }
+        commands
+    }
+
+    /// Whether the main area shows a video a time can be jumped to in.
+    fn jumpable(&self) -> bool {
+        self.view.overview.is_none()
+            && !self.covered()
+            && self.video.as_ref().is_some_and(|v| !v.motion)
+    }
+
+    /// Asks for the time to jump to, starting from where the video stands.
+    fn open_jump(&mut self) {
+        let Some(video) = self.video.as_ref().filter(|_| self.jumpable()) else {
+            return;
+        };
+        let hour = Duration::from_secs(3600);
+        let hours = video.position >= hour || video.length.is_some_and(|l| l >= hour);
+        self.view.jump = Some(JumpView {
+            text: crate::video::clock(video.position, hours),
+            error: false,
+        });
+    }
+
+    /// `Return` in the field: the video goes to the time typed and the field
+    /// closes; what is no time stays, marked.
+    fn jump(&mut self) -> Vec<Command> {
+        let Some(jump) = self.view.jump.as_mut() else {
+            return Vec::new();
+        };
+        match crate::video::seconds(&jump.text) {
+            Some(seconds) => {
+                self.view.jump = None;
+                self.step_video(VideoStep::To(seconds))
+            }
+            None => {
+                jump.error = true;
+                Vec::new()
+            }
+        }
+    }
+
+    /// In movie mode: tells where the film stands, of how long, and that it
+    /// is paused; that stays, the rest fades.
+    fn film_note(&mut self) {
+        let Some(video) = self.video.as_ref().filter(|_| self.show.is_some()) else {
+            return;
+        };
+        let hour = Duration::from_secs(3600);
+        let hours = video.position >= hour || video.length.is_some_and(|l| l >= hour);
+        let mut text = crate::video::clock(video.position, hours);
+        if let Some(length) = video.length {
+            text = format!("{text} / {}", crate::video::clock(length, hours));
+        }
+        let paused = !video.playing;
+        if paused {
+            text.push_str(" paused");
+        }
+        self.tell(text, paused);
+    }
+
     /// The running seek is done; the step waiting, if any, is taken.
     fn video_seeked(&mut self, path: &Path) -> Vec<Command> {
         let Some(video) = self
@@ -2511,7 +3090,11 @@ impl Core {
             return Vec::new();
         };
         video.seeking = false;
-        video.next_seek().into_iter().collect()
+        let next: Vec<Command> = video.next_seek().into_iter().collect();
+        if next.is_empty() {
+            self.film_note();
+        }
+        next
     }
 
     /// Turns the sound of videos off or on while a video is shown.
@@ -2837,6 +3420,24 @@ impl Core {
     /// Keys of every focus area first, then those of the focused one. The
     /// open settings screen takes every key but quit.
     fn key(&mut self, key: KeyPress) -> Vec<Command> {
+        self.view.note = None;
+        // The field of the time to jump to takes every key but quit.
+        if self.view.jump.is_some() {
+            return match (key.key, key.command) {
+                (Key::Q, true) => vec![Command::Quit],
+                (Key::Enter, false) => self.jump(),
+                (Key::Escape, false) => {
+                    self.view.jump = None;
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            };
+        }
+        match self.show {
+            Some(ShowKind::Film) => return self.film_key(key),
+            Some(ShowKind::Slides) => return self.slides_key(key),
+            None => {}
+        }
         if self.view.trash_section.is_some() {
             return match (key.key, key.command) {
                 (Key::Q, true) => vec![Command::Quit],
@@ -2874,6 +3475,7 @@ impl Core {
             (Key::Q, true) => vec![Command::Quit],
             (Key::S, false) => self.open_settings(),
             (Key::F1, false) => self.open_about(),
+            (Key::F, false) if key.shift => self.enter_show(),
             (Key::F, false) => {
                 self.view.fullscreen = !self.view.fullscreen;
                 vec![Command::SetFullscreen(self.view.fullscreen)]
@@ -2882,6 +3484,10 @@ impl Core {
                 let mut settings = self.view.settings.clone();
                 settings.hints_hidden = !settings.hints_hidden;
                 self.change_settings(settings)
+            }
+            (Key::G, false) if key.shift && self.jumpable() => {
+                self.open_jump();
+                Vec::new()
             }
             (Key::G, false) if self.view.overview.as_ref().is_some_and(|o| o.bin) => Vec::new(),
             (Key::G, false) => self.toggle_overview(),
@@ -3469,6 +4075,8 @@ impl Core {
             Key::C => self.copy(),
             Key::Space => self.toggle_play(),
             Key::M => self.toggle_mute(),
+            Key::A => self.next_track(Kind::Audio),
+            Key::J => self.next_track(Kind::Subtitles),
             _ => Vec::new(),
         }
     }

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use pixpixpix::core::VideoStep;
 use pixpixpix::decode::DecodedImage;
 use pixpixpix::helper;
+use pixpixpix::tracks::Kind;
 use pixpixpix::video::{Playback, Report};
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -154,10 +155,16 @@ fn paused(name: &str) -> Result<Option<Paused>, String> {
         // The test may be over already.
         let _ = sender.send(report);
     });
-    match reports.recv_timeout(WAIT) {
-        Ok(Report::Frame(image, _)) => Ok(Some((playback, reports, image))),
-        Ok(Report::Failed(message)) if message.starts_with("Videos need libmpv") => Ok(None),
-        other => Err(format!("{other:?}")),
+    loop {
+        match reports.recv_timeout(WAIT) {
+            // The length is told as soon as it is known, before the frame.
+            Ok(Report::Length(_)) => {}
+            Ok(Report::Frame(image, _)) => return Ok(Some((playback, reports, image))),
+            Ok(Report::Failed(message)) if message.starts_with("Videos need libmpv") => {
+                return Ok(None);
+            }
+            other => return Err(format!("{other:?}")),
+        }
     }
 }
 
@@ -173,6 +180,7 @@ fn step(
     loop {
         match reports.recv_timeout(WAIT) {
             Ok(Report::Frame(image, position)) => last = Some((image, position)),
+            Ok(Report::Length(_)) => {}
             Ok(Report::Seeked) => return last.ok_or(Report::Seeked),
             Ok(other) => return Err(other),
             Err(_) => return Err(Report::Failed("timed out".to_owned())),
@@ -251,10 +259,13 @@ fn a_jump_past_the_end_while_playing_pauses_on_the_last_frame() {
             let _ = sender.send(report);
         },
     );
-    match reports.recv_timeout(WAIT) {
-        Ok(Report::Frame(..)) => {}
-        Ok(Report::Failed(message)) if message.starts_with("Videos need libmpv") => return,
-        other => panic!("{other:?}"),
+    loop {
+        match reports.recv_timeout(WAIT) {
+            Ok(Report::Length(_)) => {}
+            Ok(Report::Frame(..)) => break,
+            Ok(Report::Failed(message)) if message.starts_with("Videos need libmpv") => return,
+            other => panic!("{other:?}"),
+        }
     }
     playback.seek(VideoStep::Seconds(10));
     let mut seen = Vec::new();
@@ -269,4 +280,51 @@ fn a_jump_past_the_end_while_playing_pauses_on_the_last_frame() {
         _ => None,
     });
     assert_eq!(last, Some(Duration::from_millis(1900)));
+}
+
+/// What the next report that is no frame says.
+fn next_note(reports: &Receiver<Report>) -> Result<String, Report> {
+    loop {
+        match reports.recv_timeout(WAIT) {
+            Ok(Report::Frame(..) | Report::Length(_)) => {}
+            Ok(Report::Note(text)) => return Ok(text),
+            Ok(other) => return Err(other),
+            Err(_) => return Err(Report::Failed("timed out".to_owned())),
+        }
+    }
+}
+
+#[test]
+fn the_track_keys_are_answered_with_what_they_took() {
+    let Some((playback, reports, _)) = paused("clip.mp4").unwrap() else {
+        return;
+    };
+    playback.next_track(Kind::Audio);
+    let audio = next_note(&reports).unwrap();
+    assert!(
+        audio == "No audio track" || audio.starts_with("Audio 1/1: "),
+        "{audio}"
+    );
+    // The clip carries no subtitles, and no file beside it does.
+    playback.next_track(Kind::Subtitles);
+    assert_eq!(next_note(&reports).unwrap(), "No subtitles");
+    // The video still steps after it.
+    step(&playback, &reports, VideoStep::Frames(1)).unwrap();
+}
+
+#[test]
+fn a_track_key_before_the_first_frame_waits_for_it() {
+    let (playback, reports) = play(real_helper(), fixture("clip.mp4"));
+    playback.next_track(Kind::Subtitles);
+    let seen = until_over(&reports);
+    if failure(&seen).is_some_and(|m| m.starts_with("Videos need libmpv")) {
+        return;
+    }
+    let first_frame = seen.iter().position(|r| matches!(r, Report::Frame(..)));
+    let note = seen.iter().position(|r| matches!(r, Report::Note(_)));
+    assert!(first_frame.is_some() && first_frame < note, "{seen:?}");
+    assert_eq!(
+        seen.get(note.unwrap()),
+        Some(&Report::Note("No subtitles".into()))
+    );
 }
