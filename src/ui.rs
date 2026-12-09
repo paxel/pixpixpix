@@ -10,8 +10,9 @@ use egui::{Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 
 use crate::core::{
     About, BinPreview, Cat, DefaultRow, Defaults, DirColumn, EditsView, Event, ExportView, Focus,
-    InnerImages, Key, KeyHint, KeyPress, MetadataView, MotionKind, Note, Notice, Points, Region,
-    Screen, Thumb, Toggle, TrashSection, Video, VideoStep, View, Zoom, unturned,
+    InnerImages, JUMP_FORMAT_ERROR, JumpView, Key, KeyHint, KeyPress, MetadataView, MotionKind,
+    Note, Notice, Points, Region, Screen, Thumb, Toggle, TrashSection, Video, VideoStep, View,
+    Zoom, unturned,
 };
 use crate::decode::DecodedImage;
 use crate::folder;
@@ -197,11 +198,11 @@ pub fn show(ui: &mut egui::Ui, view: &View, textures: &mut Textures) -> Vec<Even
     if let Some(wait) = view.next_frame_in {
         ui.ctx().request_repaint_after(wait);
     }
-    if view.show.is_some() {
-        show_alone(ui, view, textures);
-        return Vec::new();
-    }
     let mut events = Vec::new();
+    if view.show.is_some() {
+        show_alone(ui, view, textures, &mut events);
+        return events;
+    }
     egui::Panel::bottom("key_line")
         .resizable(false)
         .show_separator_line(false)
@@ -297,6 +298,9 @@ pub fn show(ui: &mut egui::Ui, view: &View, textures: &mut Textures) -> Vec<Even
                     if let Some(video) = &view.video {
                         show_video(ui, video, path, view.toolbar.is_none(), &mut events);
                     }
+                    if let Some(jump) = &view.jump {
+                        show_jump(ui, jump, &mut events);
+                    }
                 }
                 Screen::Error { path, message } => {
                     show_error(ui, path.as_deref(), message, &mut events);
@@ -343,7 +347,7 @@ const NOTE_FADE: f64 = 0.5;
 
 /// Movie mode: the picture alone on black, as large as the screen allows,
 /// and the note of the last key over it for a moment.
-fn show_alone(ui: &mut egui::Ui, view: &View, textures: &mut Textures) {
+fn show_alone(ui: &mut egui::Ui, view: &View, textures: &mut Textures, events: &mut Vec<Event>) {
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(Color32::BLACK))
         .show(ui, |ui| {
@@ -360,8 +364,52 @@ fn show_alone(ui: &mut egui::Ui, view: &View, textures: &mut Textures) {
             if let Some(note) = &view.note {
                 show_note(ui, note, area);
             }
+            if let Some(jump) = &view.jump {
+                show_jump(ui, jump, events);
+            }
         });
 }
+
+/// The field of the time to jump to, in the middle of the picture. It has
+/// the keyboard while it shows: `Return` jumps, `Esc` or a click elsewhere
+/// closes it.
+fn show_jump(ui: &mut egui::Ui, jump: &JumpView, events: &mut Vec<Event>) {
+    let area = ui.max_rect();
+    let rect = egui::Rect::from_center_size(area.center(), egui::vec2(320.0, 84.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        egui::Frame::NONE
+            .fill(ANIMATED_BADGE)
+            .corner_radius(6.0)
+            .inner_margin(10.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let label = ui.label(RichText::new(JUMP_LABEL).color(TEXT));
+                    let mut typed = jump.text.clone();
+                    let field = ui
+                        .add(egui::TextEdit::singleline(&mut typed).desired_width(100.0))
+                        .labelled_by(label.id);
+                    if typed != jump.text {
+                        events.push(Event::JumpEdited(typed));
+                    }
+                    if field.lost_focus() {
+                        events.push(if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            Event::JumpEntered
+                        } else {
+                            Event::JumpClosed
+                        });
+                    } else if !field.has_focus() {
+                        field.request_focus();
+                    }
+                });
+                if jump.error {
+                    ui.label(RichText::new(JUMP_FORMAT_ERROR).color(ERROR_TEXT));
+                }
+            });
+    });
+}
+
+/// The label of the field of the time to jump to.
+const JUMP_LABEL: &str = "Jump to";
 
 /// The largest rectangle of the proportions `width` to `height` inside
 /// `area`, centred; `area` itself for a picture without a size.
@@ -1694,7 +1742,7 @@ fn show_video(
         // A row in the middle, above the place of the error.
         let rect = egui::Rect::from_center_size(
             egui::pos2(area.center().x, area.max.y - 78.0),
-            egui::vec2(VIDEO_STEPS.len() as f32 * 72.0, 32.0),
+            egui::vec2(VIDEO_STEPS.len() as f32 * 72.0 + 96.0, 32.0),
         );
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.horizontal(|ui| {
@@ -1705,6 +1753,12 @@ fn show_video(
                     if ui.add(button).clicked() {
                         events.push(Event::StepVideo(step));
                     }
+                }
+                let button = egui::Button::new(RichText::new("Jump to…").color(TEXT))
+                    .fill(ANIMATED_BADGE)
+                    .min_size(egui::vec2(88.0, 28.0));
+                if ui.add(button).clicked() {
+                    events.push(Event::OpenJump);
                 }
             });
         });

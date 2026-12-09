@@ -292,6 +292,14 @@ pub enum Event {
     },
     /// A step button of the video was clicked.
     StepVideo(VideoStep),
+    /// "Jump to…" of the video was clicked.
+    OpenJump,
+    /// The time to jump to was typed.
+    JumpEdited(String),
+    /// `Return` in the field of the time to jump to.
+    JumpEntered,
+    /// The field of the time to jump to was left without `Return`.
+    JumpClosed,
     /// The [`Command::SeekVideo`] running on the video at the path drew its
     /// frame, or failed.
     VideoSeeked(PathBuf),
@@ -390,6 +398,8 @@ pub enum VideoStep {
     Seconds(i32),
     /// Back or forward by frames; one at a time in [`Command::SeekVideo`].
     Frames(i32),
+    /// To this many seconds from the start.
+    To(u32),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -948,7 +958,7 @@ const MOTION_KEYS: KeyHint = KeyHint {
 
 /// Image view keys of a video, listed after the first; they say what a press
 /// does now.
-fn video_keys(video: &Video) -> [KeyHint; 7] {
+fn video_keys(video: &Video) -> [KeyHint; 8] {
     [
         KeyHint {
             keys: "Space",
@@ -973,6 +983,10 @@ fn video_keys(video: &Video) -> [KeyHint; 7] {
         KeyHint {
             keys: "Alt+Left/Right",
             action: "frame",
+        },
+        KeyHint {
+            keys: "Shift+G",
+            action: "jump to time",
         },
         KeyHint {
             keys: "A",
@@ -1421,6 +1435,18 @@ pub struct Note {
     pub stays: bool,
 }
 
+/// The field of the time to jump to in a video.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JumpView {
+    /// What is typed; the position of the video at first.
+    pub text: String,
+    /// `Return` found no time in it.
+    pub error: bool,
+}
+
+/// What the field of the time to jump to says of a text that is no time.
+pub const JUMP_FORMAT_ERROR: &str = "Enter the time as 1:23:45, 23:45 or 45";
+
 /// What shows alone on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShowKind {
@@ -1651,6 +1677,8 @@ pub struct View {
     pub note: Option<Note>,
     /// While movie mode shows the picture alone.
     pub show: Option<ShowView>,
+    /// While the time to jump to in the video is asked for.
+    pub jump: Option<JumpView>,
 }
 
 pub struct Core {
@@ -1785,6 +1813,7 @@ impl CurrentVideo {
         let (now, left) = match self.pending.take()? {
             VideoStep::Seconds(0) | VideoStep::Frames(0) => return None,
             VideoStep::Seconds(s) => (VideoStep::Seconds(s), None),
+            VideoStep::To(s) => (VideoStep::To(s), None),
             VideoStep::Frames(f) => {
                 let one = f.signum();
                 let rest = f.saturating_sub(one);
@@ -1806,6 +1835,7 @@ impl VideoStep {
         match self {
             Self::Seconds(s) => Self::Seconds(s.saturating_neg()),
             Self::Frames(f) => Self::Frames(f.saturating_neg()),
+            Self::To(s) => Self::To(s),
         }
     }
 }
@@ -1912,6 +1942,7 @@ impl Core {
                 metadata: None,
                 note: None,
                 show: None,
+                jump: None,
             },
             screen,
             band: Vec::new(),
@@ -2120,6 +2151,21 @@ impl Core {
             Event::VideoEnded(path) => self.video_stopped(&path, None),
             Event::VideoFailed { path, message } => self.video_stopped(&path, Some(message)),
             Event::StepVideo(step) => self.step_video(step),
+            Event::OpenJump => {
+                self.open_jump();
+                Vec::new()
+            }
+            Event::JumpEdited(text) => {
+                if let Some(jump) = self.view.jump.as_mut() {
+                    *jump = JumpView { text, error: false };
+                }
+                Vec::new()
+            }
+            Event::JumpEntered => self.jump(),
+            Event::JumpClosed => {
+                self.view.jump = None;
+                Vec::new()
+            }
             Event::VideoSeeked(path) => self.video_seeked(&path),
             Event::VideoLength { path, length } => {
                 if let Some(video) = self
@@ -2285,6 +2331,10 @@ impl Core {
         };
         self.view.motion = shown.and_then(|path| self.motion_kind(path));
         self.view.show = self.show.map(|kind| ShowView { kind });
+        // The field goes with its video.
+        if !self.jumpable() {
+            self.view.jump = None;
+        }
         (self.view.screen, self.view.band) = (self.screen.clone(), self.band.clone());
         for thumb in &mut self.view.band {
             thumb.animated = thumb.image.is_some() && self.animated.contains(&thumb.path);
@@ -2673,6 +2723,10 @@ impl Core {
             (Key::M, false) => self.toggle_mute(),
             (Key::A, false) => self.next_track(Kind::Audio),
             (Key::J, false) => self.next_track(Kind::Subtitles),
+            (Key::G, false) if key.shift => {
+                self.open_jump();
+                Vec::new()
+            }
             (Key::Left | Key::Right, _) => {
                 let step = match (key.alt, key.command) {
                     (true, _) => VideoStep::Frames(1),
@@ -2692,6 +2746,44 @@ impl Core {
             self.film_note();
         }
         commands
+    }
+
+    /// Whether the main area shows a video a time can be jumped to in.
+    fn jumpable(&self) -> bool {
+        self.view.overview.is_none()
+            && !self.covered()
+            && self.video.as_ref().is_some_and(|v| !v.motion)
+    }
+
+    /// Asks for the time to jump to, starting from where the video stands.
+    fn open_jump(&mut self) {
+        let Some(video) = self.video.as_ref().filter(|_| self.jumpable()) else {
+            return;
+        };
+        let hour = Duration::from_secs(3600);
+        let hours = video.position >= hour || video.length.is_some_and(|l| l >= hour);
+        self.view.jump = Some(JumpView {
+            text: crate::video::clock(video.position, hours),
+            error: false,
+        });
+    }
+
+    /// `Return` in the field: the video goes to the time typed and the field
+    /// closes; what is no time stays, marked.
+    fn jump(&mut self) -> Vec<Command> {
+        let Some(jump) = self.view.jump.as_mut() else {
+            return Vec::new();
+        };
+        match crate::video::seconds(&jump.text) {
+            Some(seconds) => {
+                self.view.jump = None;
+                self.step_video(VideoStep::To(seconds))
+            }
+            None => {
+                jump.error = true;
+                Vec::new()
+            }
+        }
     }
 
     /// In movie mode: tells where the film stands, of how long, and that it
@@ -3054,6 +3146,18 @@ impl Core {
     /// open settings screen takes every key but quit.
     fn key(&mut self, key: KeyPress) -> Vec<Command> {
         self.view.note = None;
+        // The field of the time to jump to takes every key but quit.
+        if self.view.jump.is_some() {
+            return match (key.key, key.command) {
+                (Key::Q, true) => vec![Command::Quit],
+                (Key::Enter, false) => self.jump(),
+                (Key::Escape, false) => {
+                    self.view.jump = None;
+                    Vec::new()
+                }
+                _ => Vec::new(),
+            };
+        }
         if self.show.is_some() {
             return self.film_key(key);
         }
@@ -3103,6 +3207,10 @@ impl Core {
                 let mut settings = self.view.settings.clone();
                 settings.hints_hidden = !settings.hints_hidden;
                 self.change_settings(settings)
+            }
+            (Key::G, false) if key.shift && self.jumpable() => {
+                self.open_jump();
+                Vec::new()
             }
             (Key::G, false) if self.view.overview.as_ref().is_some_and(|o| o.bin) => Vec::new(),
             (Key::G, false) => self.toggle_overview(),

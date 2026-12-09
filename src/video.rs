@@ -258,6 +258,26 @@ pub fn clock(time: Duration, hours: bool) -> String {
     }
 }
 
+/// The seconds a typed time stands for, read from the right: `2:23:10` is
+/// hours, minutes and seconds, `23:10` minutes and seconds, `45` seconds.
+/// Minutes and seconds after a larger unit stay below 60.
+pub fn seconds(typed: &str) -> Option<u32> {
+    let mut total: u32 = 0;
+    let mut parts = 0_u8;
+    for part in typed.trim().split(':') {
+        parts = parts.checked_add(1).filter(|parts| *parts <= 3)?;
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let number: u32 = part.parse().ok()?;
+        if parts > 1 && number >= 60 {
+            return None;
+        }
+        total = total.checked_mul(60)?.checked_add(number)?;
+    }
+    Some(total)
+}
+
 /// The helper's side of [`info`]: answers the path it is sent with the
 /// length of the video in nanoseconds, `u64::MAX` when unknown, and mpv's
 /// track list. A video that cannot be read gets no answer.
@@ -547,6 +567,7 @@ const SEEK_SECONDS: u8 = 3;
 const SEEK_FRAMES: u8 = 4;
 const STOP: u8 = 5;
 const TRACK: u8 = 6;
+const SEEK_TO: u8 = 7;
 
 const AUDIO: u8 = 0;
 const SUBTITLES: u8 = 1;
@@ -565,6 +586,7 @@ fn encode_ask(ask: &Ask) -> Vec<u8> {
         Ask::Mute(muted) => Writer::new(MUTE).u8(u8::from(*muted)).done(),
         Ask::Seek(VideoStep::Seconds(seconds)) => Writer::new(SEEK_SECONDS).i32(*seconds).done(),
         Ask::Seek(VideoStep::Frames(frames)) => Writer::new(SEEK_FRAMES).i32(*frames).done(),
+        Ask::Seek(VideoStep::To(seconds)) => Writer::new(SEEK_TO).u32(*seconds).done(),
         Ask::Track(kind) => Writer::new(TRACK)
             .u8(if *kind == Kind::Subtitles {
                 SUBTITLES
@@ -589,6 +611,7 @@ fn decode_ask(message: &[u8]) -> Option<Ask> {
         MUTE => Ask::Mute(reader.u8()? != 0),
         SEEK_SECONDS => Ask::Seek(VideoStep::Seconds(reader.i32()?)),
         SEEK_FRAMES => Ask::Seek(VideoStep::Frames(reader.i32()?)),
+        SEEK_TO => Ask::Seek(VideoStep::To(reader.u32()?)),
         TRACK => Ask::Track(match reader.u8()? {
             AUDIO => Kind::Audio,
             SUBTITLES => Kind::Subtitles,
@@ -888,6 +911,7 @@ fn start_seek(
                 timing.position.saturating_sub(frame).saturating_sub(early)
             }
         }
+        VideoStep::To(seconds) => Duration::from_secs(u64::from(seconds)),
         VideoStep::Seconds(seconds) => {
             let by = Duration::from_secs(u64::from(seconds.unsigned_abs()));
             if seconds < 0 {

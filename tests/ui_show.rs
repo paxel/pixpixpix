@@ -159,3 +159,58 @@ fn movie_mode_without_a_picture_draws_nothing() {
     h.run();
     h.get_by_role_and_label(Role::Image, "a.mkv");
 }
+
+#[test]
+fn shift_g_opens_the_field_and_return_jumps() {
+    let mut h = harness(browsing());
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::G);
+    h.run();
+    let field = h.get_by_role_and_label(Role::TextInput, "Jump to");
+    assert_eq!(field.value().as_deref(), Some("0:00"));
+    assert!(field.is_focused());
+    h.state_mut()
+        .core
+        .handle(Event::JumpEdited("nonsense".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_by_label(pixpixpix::core::JUMP_FORMAT_ERROR);
+    // The field has the keyboard again.
+    assert!(
+        h.get_by_role_and_label(Role::TextInput, "Jump to")
+            .is_focused()
+    );
+    h.state_mut().core.handle(Event::JumpEdited("1:05".into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(
+        h.state().commands.last(),
+        Some(&Command::SeekVideo(pixpixpix::core::VideoStep::To(65)))
+    );
+    assert!(h.query_by_label("Jump to").is_none());
+}
+
+#[test]
+fn escape_closes_the_field_of_movie_mode_and_the_film_stays() {
+    let mut h = harness(browsing());
+    h.run();
+    shift_f(&mut h);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::G);
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "Jump to");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("Jump to").is_none());
+    assert!(h.state().core.view().show.is_some());
+}
+
+#[test]
+fn a_video_not_playing_has_a_jump_button() {
+    let mut h = harness(browsing());
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Jump to…").click();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "Jump to");
+}
