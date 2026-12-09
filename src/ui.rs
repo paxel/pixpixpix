@@ -384,6 +384,13 @@ fn show_jump(ui: &mut egui::Ui, jump: &JumpView, events: &mut Vec<Event>) {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let label = ui.label(RichText::new(JUMP_LABEL).color(TEXT));
+                    // Read before the field takes them.
+                    let (enter, escape) = ui.input(|i| {
+                        (
+                            i.key_pressed(egui::Key::Enter),
+                            i.key_pressed(egui::Key::Escape),
+                        )
+                    });
                     let mut typed = jump.text.clone();
                     let field = ui
                         .add(egui::TextEdit::singleline(&mut typed).desired_width(100.0))
@@ -391,13 +398,14 @@ fn show_jump(ui: &mut egui::Ui, jump: &JumpView, events: &mut Vec<Event>) {
                     if typed != jump.text {
                         events.push(Event::JumpEdited(typed));
                     }
-                    if field.lost_focus() {
-                        events.push(if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            Event::JumpEntered
-                        } else {
-                            Event::JumpClosed
-                        });
-                    } else if !field.has_focus() {
+                    if enter {
+                        events.push(Event::JumpEntered);
+                    } else if escape || field.clicked_elsewhere() {
+                        events.push(Event::JumpClosed);
+                    }
+                    // `Return` takes the keyboard from the field; what is no
+                    // time is typed on.
+                    if !field.has_focus() {
                         field.request_focus();
                     }
                 });
