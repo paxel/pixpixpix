@@ -597,6 +597,19 @@ impl Worker {
                     Some(Event::Pasted { dir, outcomes })
                 });
             }
+            Command::UndoPaste(landed) => {
+                let landed = landed.clone();
+                self.run(move || {
+                    let results = landed
+                        .into_iter()
+                        .map(|landed| {
+                            let result = paste::undo(&landed);
+                            (landed, result)
+                        })
+                        .collect();
+                    Some(Event::PasteUndone(results))
+                });
+            }
             Command::DecodeCollected(path) => {
                 let path = path.clone();
                 self.run(move || {
@@ -893,6 +906,7 @@ impl App {
                 | Command::CheckCollected(_)
                 | Command::DecodeCollected(_)
                 | Command::Paste { .. }
+                | Command::UndoPaste(_)
                 | Command::CancelScan
                 | Command::DecodeThumbnail { .. }
                 | Command::CancelThumbnail(_)

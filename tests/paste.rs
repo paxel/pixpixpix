@@ -181,6 +181,32 @@ fn replace_sends_the_file_that_is_there_to_the_trash() {
             fs::read(dir.join("data/Trash/files/a.jpg")).unwrap(),
             b"old"
         );
+        // Taking it back: the moved file returns, the replaced one too.
+        paste::undo(&done).unwrap();
+        assert_eq!(fs::read(&from).unwrap(), b"new");
+        assert_eq!(fs::read(to.join("a.jpg")).unwrap(), b"old");
+        // The same with a copy, which goes to the trash.
+        let done = landed(paste::paste(&from, Fate::Copy, &to, Clash::Replace));
+        assert_eq!(fs::read(to.join("a.jpg")).unwrap(), b"new");
+        paste::undo(&done).unwrap();
+        assert_eq!(fs::read(to.join("a.jpg")).unwrap(), b"old");
+        assert_eq!(fs::read(&from).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 1);
+        // A plain copy goes to the trash, a plain move returns.
+        fs::remove_file(to.join("a.jpg")).unwrap();
+        let done = landed(paste::paste(&from, Fate::Copy, &to, Clash::Ask));
+        paste::undo(&done).unwrap();
+        assert!(!to.join("a.jpg").exists());
+        let done = landed(paste::paste(&from, Fate::Move, &to, Clash::Ask));
+        paste::undo(&done).unwrap();
+        assert!(from.exists() && !to.join("a.jpg").exists());
+        // A moved file whose old place is taken stays where it is.
+        let done = landed(paste::paste(&from, Fate::Move, &to, Clash::Ask));
+        fs::write(&from, b"other").unwrap();
+        let error = paste::undo(&done).unwrap_err();
+        assert!(error.contains("its old place is taken"), "{error}");
+        assert_eq!(fs::read(to.join("a.jpg")).unwrap(), b"new");
+        assert_eq!(fs::read(&from).unwrap(), b"other");
         return;
     }
     let dir = folders();

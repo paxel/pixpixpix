@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::decode::{DecodedImage, Frame};
 use crate::metadata::{Metadata, Strip};
-use crate::paste::{Clash, Outcome};
+use crate::paste::{Clash, Landed, Outcome};
 use crate::rotate::Rotation;
 use crate::settings::Settings;
 use crate::startup::NoFile;
@@ -339,6 +339,9 @@ pub enum Event {
         dir: PathBuf,
         outcomes: Vec<(PathBuf, Outcome)>,
     },
+    /// A [`Command::UndoPaste`] finished: each file and whether it went
+    /// back.
+    PasteUndone(Vec<(Landed, Result<(), String>)>),
     /// The answer to the [`PasteClash`] asked.
     PasteClash(ClashChoice),
     /// A [`Command::DecodeCollected`] finished.
@@ -594,6 +597,10 @@ pub enum Command {
         dir: PathBuf,
         clash: Clash,
     },
+    /// Take these pasted files back, off the UI thread: moved ones return,
+    /// copies go to the trash, replaced files come back; answered by an
+    /// [`Event::PasteUndone`].
+    UndoPaste(Vec<Landed>),
     /// Make the thumbnail of a collected file for the pane; answered by an
     /// [`Event::CollectedDecoded`].
     DecodeCollected(PathBuf),
@@ -975,6 +982,17 @@ const TRASH_SECTION_KEYS: &[KeyHint] = &[
         action: "keep them",
     },
 ];
+
+impl Core {
+    /// The key line's entry for `u`, while it has something to take back.
+    fn undo_key(&self) -> Option<KeyHint> {
+        if self.undoes_paste() {
+            Some(collection::UNDO_PASTE_KEY)
+        } else {
+            (!self.trashed.is_empty()).then_some(UNDO_TRASH_KEY)
+        }
+    }
+}
 
 /// While something trashed can be put back.
 const UNDO_TRASH_KEY: KeyHint = KeyHint {
@@ -1935,6 +1953,11 @@ pub struct Core {
     collection_picked: usize,
     /// The paste of the collection under way.
     pasting: Option<collection::Pasting>,
+    /// The pastes `u` can take back, the last one last; they live until
+    /// pixpixpix quits.
+    pastes: Vec<collection::Paste>,
+    /// A paste is being taken back right now.
+    unpasting: bool,
     /// Files `u` asked the trash to put back and that are not reported back
     /// yet.
     restoring: BTreeSet<PathBuf>,
@@ -2189,6 +2212,8 @@ impl Core {
             undo_waiting: None,
             collection_picked: 0,
             pasting: None,
+            pastes: Vec::new(),
+            unpasting: false,
             restoring: BTreeSet::new(),
             animated: BTreeSet::new(),
             animation: None,
@@ -2332,6 +2357,7 @@ impl Core {
             }
             Event::Pasted { dir, outcomes } => self.pasted(&dir, outcomes),
             Event::PasteClash(choice) => self.answer_clash(choice),
+            Event::PasteUndone(results) => self.paste_undone(&results),
             Event::CollectedDecoded { path, result } => {
                 self.collected_decoded(&path, result);
                 Vec::new()
@@ -2655,10 +2681,14 @@ impl Core {
         }
         if self.view.overview.is_some() && !self.covered() {
             let mut keys = overview_keys(self.view.focus, self.view.dir_column.is_some());
-            if !self.trashed.is_empty()
-                && let Some(at) = keys.iter().position(|k| k.keys == "D")
-            {
-                keys.insert(at.saturating_add(1), UNDO_TRASH_KEY);
+            if let Some(undo) = self.undo_key() {
+                let at = keys
+                    .iter()
+                    .position(|k| k.keys == "D")
+                    .or_else(|| keys.iter().position(|k| k.keys == "Shift+C/X"));
+                if let Some(at) = at {
+                    keys.insert(at.saturating_add(1), undo);
+                }
             }
             if self.info.is_some() {
                 for key in keys.iter_mut().filter(|k| k.keys == "I") {
@@ -2696,10 +2726,14 @@ impl Core {
                     *key = SAVE_KEY;
                 }
             }
-            if !self.trashed.is_empty()
-                && let Some(at) = keys.iter().position(|k| k.keys == "D")
-            {
-                keys.insert(at.saturating_add(1), UNDO_TRASH_KEY);
+            if let Some(undo) = self.undo_key() {
+                let at = keys
+                    .iter()
+                    .position(|k| k.keys == "D")
+                    .or_else(|| keys.iter().position(|k| k.keys == "Shift+C/X"));
+                if let Some(at) = at {
+                    keys.insert(at.saturating_add(1), undo);
+                }
             }
             if self.movable()
                 && let Some(at) = keys.iter().position(|k| k.keys == "+/-")
@@ -4406,7 +4440,7 @@ impl Core {
             }
             Key::Enter => self.write_rotation(),
             Key::D => self.trash(),
-            Key::U => self.undo_trash(),
+            Key::U => self.undo_last(),
             Key::C => self.copy(),
             Key::Space => self.toggle_play(),
             Key::M => self.toggle_mute(),

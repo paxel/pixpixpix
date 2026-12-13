@@ -65,6 +65,22 @@ pub(super) struct Pasting {
     busy: bool,
 }
 
+/// A paste that `u` can take back.
+#[derive(Debug)]
+pub(super) struct Paste {
+    /// The files that arrived.
+    landed: Vec<Landed>,
+    /// How many trashings `u` could take back when the paste ended: the
+    /// ones after it go back first.
+    after: usize,
+}
+
+/// While a paste is what `u` takes back next.
+pub(super) const UNDO_PASTE_KEY: KeyHint = KeyHint {
+    keys: "U",
+    action: "undo paste",
+};
+
 /// The keys while a [`PasteClash`] is asked.
 pub(super) const CLASH_KEYS: &[KeyHint] = &[
     KeyHint {
@@ -239,7 +255,7 @@ impl Core {
 
     /// Whether files are being copied or moved right now.
     pub(super) fn pasting(&self) -> bool {
-        self.pasting.as_ref().is_some_and(|pasting| pasting.busy)
+        self.unpasting || self.pasting.as_ref().is_some_and(|pasting| pasting.busy)
     }
 
     /// The folder `Shift`+`v` pastes into: the one highlighted in the dir
@@ -414,12 +430,25 @@ impl Core {
                     0 => first.clone(),
                     more => format!("{first} (and {more} more)"),
                 });
+        if pasting.landed.is_empty() {
+            return Vec::new();
+        }
+        self.pastes.push(Paste {
+            landed: pasting.landed,
+            after: self.trashed.len(),
+        });
+        self.rescan_overview()
+    }
+
+    /// Scans an open overview again, its selection kept: files came or
+    /// went in its folders.
+    fn rescan_overview(&mut self) -> Vec<Command> {
         let mut commands = Vec::new();
         let rescan = self
             .view
             .overview
             .as_ref()
-            .filter(|overview| !overview.bin && !pasting.landed.is_empty())
+            .filter(|overview| !overview.bin)
             .map(|overview| (overview.root.clone(), overview.scanning));
         if let Some((root, scanning)) = rescan {
             self.gallery_select(self.selected_path());
@@ -429,6 +458,66 @@ impl Core {
             commands.extend(self.scan_overview(root));
         }
         commands
+    }
+
+    /// Whether `u` takes back a paste next: there is one, and nothing was
+    /// trashed since.
+    pub(super) fn undoes_paste(&self) -> bool {
+        self.pastes
+            .last()
+            .is_some_and(|paste| paste.after >= self.trashed.len())
+    }
+
+    /// `u`: the last thing done goes back, a paste or a trashing.
+    pub(super) fn undo_last(&mut self) -> Vec<Command> {
+        if !self.undoes_paste() {
+            return self.undo_trash();
+        }
+        if self.unpasting || self.pasting.is_some() {
+            return Vec::new();
+        }
+        let Some(paste) = self.pastes.pop() else {
+            return Vec::new();
+        };
+        self.view.paste_error = None;
+        self.unpasting = true;
+        vec![Command::UndoPaste(paste.landed)]
+    }
+
+    /// A [`Command::UndoPaste`] finished: a note says what went back, and
+    /// the first file that could not shows why.
+    pub(super) fn paste_undone(
+        &mut self,
+        results: &[(Landed, Result<(), String>)],
+    ) -> Vec<Command> {
+        self.unpasting = false;
+        let done = |moved: bool| {
+            results
+                .iter()
+                .filter(|(landed, result)| landed.moved == moved && result.is_ok())
+                .count()
+        };
+        let failed: Vec<&String> = results
+            .iter()
+            .filter_map(|(_, result)| result.as_ref().err())
+            .collect();
+        let parts: Vec<String> = [
+            (done(true), "moved back"),
+            (done(false), "sent to the trash"),
+            (failed.len(), "failed"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} {what}"))
+        .collect();
+        self.tell(format!("paste undone: {}", parts.join(", ")), false);
+        self.view.paste_error = failed
+            .first()
+            .map(|first| match failed.len().saturating_sub(1) {
+                0 => (*first).clone(),
+                more => format!("{first} (and {more} more)"),
+            });
+        self.rescan_overview()
     }
 
     /// The pane loses the focus when its last file goes, and its pick never

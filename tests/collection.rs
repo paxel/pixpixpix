@@ -681,3 +681,122 @@ fn quitting_waits_for_a_paste_under_way() {
     let commands = pasted(&mut core, all_landed(&three()));
     assert!(commands.contains(&Command::Quit));
 }
+
+fn landed(name: &str, moved: bool) -> Landed {
+    Landed {
+        source: p(name),
+        target: PathBuf::from("/q").join(name),
+        moved,
+        replaced: false,
+    }
+}
+
+#[test]
+fn u_takes_the_whole_paste_back() {
+    let mut core = elsewhere();
+    assert!(!key_names(&core).contains(&"U"));
+    shift(&mut core, Key::V);
+    pasted(&mut core, all_landed(&three()));
+    let hint = core.view().key_line.keys.iter().find(|k| k.keys == "U");
+    assert_eq!(hint.map(|k| k.action), Some("undo paste"));
+    let commands = press(&mut core, Key::U);
+    let all = vec![
+        landed("a.jpg", false),
+        landed("b.jpg", true),
+        landed("c.mp4", false),
+    ];
+    assert_eq!(commands, [Command::UndoPaste(all.clone())]);
+    // Once is enough: a second press while it runs, and one after, do nothing.
+    assert!(press(&mut core, Key::U).is_empty());
+    core.handle(Event::PasteUndone(
+        all.into_iter().map(|landed| (landed, Ok(()))).collect(),
+    ));
+    assert_eq!(
+        note(&core),
+        Some("paste undone: 1 moved back, 2 sent to the trash")
+    );
+    assert!(press(&mut core, Key::U).is_empty());
+    assert!(!key_names(&core).contains(&"U"));
+    // The files are not collected again.
+    assert!(core.view().collection.is_empty());
+}
+
+#[test]
+fn a_file_that_cannot_go_back_says_why() {
+    let mut core = elsewhere();
+    shift(&mut core, Key::V);
+    pasted(&mut core, all_landed(&three()));
+    press(&mut core, Key::U);
+    core.handle(Event::PasteUndone(vec![
+        (landed("a.jpg", false), Ok(())),
+        (
+            landed("b.jpg", true),
+            Err("Cannot take b.jpg back: its old place is taken".to_owned()),
+        ),
+    ]));
+    assert_eq!(
+        note(&core),
+        Some("paste undone: 1 sent to the trash, 1 failed")
+    );
+    assert_eq!(
+        core.view().paste_error.as_deref(),
+        Some("Cannot take b.jpg back: its old place is taken")
+    );
+}
+
+#[test]
+fn u_takes_back_what_was_done_last_a_trashing_or_a_paste() {
+    let mut core = elsewhere();
+    shift(&mut core, Key::V);
+    pasted(&mut core, all_landed(&three()));
+    // A trashing after the paste goes back first.
+    core.handle(Event::FolderListed {
+        dir: PathBuf::from("/q"),
+        result: Ok(vec![PathBuf::from("/q/y.jpg"), PathBuf::from("/q/z.jpg")]),
+    });
+    press(&mut core, Key::D);
+    let hint = core.view().key_line.keys.iter().find(|k| k.keys == "U");
+    assert_eq!(hint.map(|k| k.action), Some("undo trash"));
+    let commands = press(&mut core, Key::U);
+    assert!(
+        !commands.iter().any(|c| matches!(c, Command::UndoPaste(_))),
+        "{commands:?}"
+    );
+    core.handle(Event::Trashed {
+        path: PathBuf::from("/q/z.jpg"),
+        result: Ok(()),
+    });
+    core.handle(Event::Restored {
+        paths: vec![PathBuf::from("/q/z.jpg")],
+        result: Ok(()),
+    });
+    let commands = press(&mut core, Key::U);
+    assert!(matches!(commands.as_slice(), [Command::UndoPaste(_)]));
+}
+
+#[test]
+fn a_paste_where_nothing_arrived_leaves_nothing_to_undo() {
+    let mut core = elsewhere();
+    shift(&mut core, Key::V);
+    let mut outcomes = all_landed(&three());
+    for outcome in &mut outcomes {
+        outcome.1 = Outcome::Failed("no".to_owned());
+    }
+    pasted(&mut core, outcomes);
+    assert!(press(&mut core, Key::U).is_empty());
+}
+
+#[test]
+fn quitting_waits_for_a_paste_being_taken_back() {
+    let mut core = elsewhere();
+    shift(&mut core, Key::V);
+    pasted(&mut core, all_landed(&three()));
+    press(&mut core, Key::U);
+    let quit = core.handle(Event::Key(KeyPress {
+        command: true,
+        ..KeyPress::plain(Key::Q)
+    }));
+    assert_eq!(quit, [Command::KeepOpen]);
+    let commands = core.handle(Event::PasteUndone(vec![(landed("a.jpg", false), Ok(()))]));
+    assert!(commands.contains(&Command::Quit));
+}

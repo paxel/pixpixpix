@@ -99,6 +99,35 @@ pub fn paste(source: &Path, fate: Fate, dir: &Path, clash: Clash) -> Outcome {
     }
 }
 
+/// Takes one pasted file back: a moved file returns to where it was, a
+/// copy goes to the trash, and a file that was replaced comes back from the
+/// trash. The error is meant for the user.
+pub fn undo(landed: &Landed) -> Result<(), String> {
+    let name = folder::file_name(&landed.target);
+    let cannot = |reason: String| format!("Cannot take {name} back: {reason}");
+    if landed.moved && landed.source.symlink_metadata().is_ok() {
+        return Err(cannot("its old place is taken".to_owned()));
+    }
+    let mut pasted = landed.target.clone();
+    if landed.replaced {
+        // The trash puts back the file trashed last from a place, so the
+        // pasted file leaves the place before it could be trashed from it.
+        let dir = landed.target.parent().unwrap_or(Path::new(""));
+        pasted = free_name(dir, &name);
+        fs::rename(&landed.target, &pasted).map_err(|e| cannot(e.to_string()))?;
+        if let Err(reason) = trash::restore(std::slice::from_ref(&landed.target)) {
+            // Best effort: the pasted file gets its name back.
+            let _ = fs::rename(&pasted, &landed.target);
+            return Err(reason);
+        }
+    }
+    if landed.moved {
+        move_new(&pasted, &landed.source).map_err(|e| cannot(e.to_string()))
+    } else {
+        trash::move_to_trash(&pasted)
+    }
+}
+
 /// Whether both paths name the same file on disk.
 fn same_file(a: &Path, b: &Path) -> bool {
     match (fs::canonicalize(a), fs::canonicalize(b)) {

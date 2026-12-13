@@ -607,7 +607,7 @@ impl Core {
             Key::Minus => self.resize_thumbnails(false),
             Key::D => self.trash_selected(),
             Key::C => self.copy_selected(),
-            Key::U => self.undo_trash(),
+            Key::U => self.undo_last(),
             Key::L => self.turn_selected(Rotation::Left),
             Key::R => self.turn_selected(Rotation::Right),
             Key::O => {
