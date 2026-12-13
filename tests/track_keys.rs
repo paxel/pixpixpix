@@ -95,6 +95,22 @@ fn the_track_taken_is_told_until_the_next_key() {
     assert_eq!(note(&core), None);
     told(&mut core, "a.mkv", "Audio 2/2: English");
     assert_ne!(core.view().note.as_ref().map(|n| n.serial), first);
+    press(&mut core, Key::Question);
+    assert_eq!(note(&core), None);
+}
+
+#[test]
+fn m_tells_what_it_did_until_the_next_key() {
+    let mut core = browsing();
+    press(&mut core, Key::M);
+    assert_eq!(note(&core), Some("muted"));
+    assert!(core.view().note.as_ref().is_some_and(|n| !n.stays));
+    press(&mut core, Key::M);
+    assert_eq!(note(&core), Some("sound on"));
+    press(&mut core, Key::Question);
+    assert_eq!(note(&core), None);
+    // A photo has no sound: nothing to tell.
+    press(&mut core, Key::Right);
     press(&mut core, Key::M);
     assert_eq!(note(&core), None);
 }

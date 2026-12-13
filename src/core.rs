@@ -3072,8 +3072,8 @@ impl Core {
             }
             _ => Vec::new(),
         };
-        // A paused film says where it stands.
-        if self.video.as_ref().is_some_and(|v| !v.playing) {
+        // A paused film says where it stands, unless `m` just said what it did.
+        if key.key != Key::M && self.video.as_ref().is_some_and(|v| !v.playing) {
             self.film_note();
         }
         commands
@@ -3159,8 +3159,11 @@ impl Core {
         let Some(video) = self.video.as_ref().filter(|v| !v.motion || v.started) else {
             return Vec::new();
         };
+        let started = video.started;
         self.muted = !self.muted;
-        if video.started {
+        let text = if self.muted { "muted" } else { "sound on" };
+        self.tell(text.to_owned(), false);
+        if started {
             vec![Command::MuteVideo(self.muted)]
         } else {
             Vec::new()
