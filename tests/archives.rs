@@ -10,7 +10,7 @@ use pixpixpix::core::{Command, Core, Event, Key, KeyPress, Notice, Points, SaveC
 use pixpixpix::decode::{self, DecodedImage};
 use pixpixpix::metadata::{Metadata, Strip};
 use pixpixpix::rotate::Rotation;
-use pixpixpix::{archive, folder, motion, unpack};
+use pixpixpix::{archive, folder, motion, thumbnails, unpack};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -820,5 +820,88 @@ fn a_nested_archive_with_nothing_to_show_goes_and_a_late_answer_is_ignored() {
             ("c.cbz".to_owned(), 1..2, true, false),
             ("z".to_owned(), 2..3, false, false),
         ]
+    );
+}
+
+/// Sets the modification time of `file` to `seconds` after 1970.
+fn set_modified(file: &Path, seconds: u64) {
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+        .unwrap();
+}
+
+#[test]
+fn an_archive_thumbnail_is_keyed_by_the_archive_and_the_path_inside() {
+    let root = Path::new("/cache");
+    let archive = Path::new("/p/a.cbz");
+    let one = thumbnails::archive_cache_path(root, archive, Path::new("/p/a.cbz/in/1.jpg"), 256);
+    let other = thumbnails::archive_cache_path(root, archive, Path::new("/p/a.cbz/2.jpg"), 256);
+    let elsewhere = thumbnails::archive_cache_path(
+        root,
+        Path::new("/q/a.cbz"),
+        Path::new("/q/a.cbz/in/1.jpg"),
+        256,
+    );
+    let one = one.unwrap();
+    assert!(one.starts_with("/cache/large"), "{one:?}");
+    assert_ne!(Some(&one), other.as_ref());
+    assert_ne!(Some(&one), elsewhere.as_ref());
+    // A file that is not in the archive has no place in its cache.
+    assert_eq!(
+        thumbnails::archive_cache_path(root, archive, Path::new("/p/b.jpg"), 256),
+        None
+    );
+}
+
+#[test]
+fn a_second_visit_shows_archive_thumbnails_without_unpacking_until_the_archive_changes() {
+    if !has_library() {
+        return;
+    }
+    let shelf = shelf();
+    let shared = tempfile::tempdir().unwrap();
+    let own = tempfile::tempdir().unwrap();
+    let archive = shelf.path().join("Holiday 2.cbz");
+    set_modified(&archive, 1_000);
+    let picture = archive.join("chapter 2").join("1.jpg");
+    let thumbnail = || {
+        thumbnails::thumbnail_of(
+            Some(shared.path()),
+            Some(own.path()),
+            &picture,
+            128,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    };
+    let first = thumbnail().unwrap();
+    let cached = thumbnails::archive_cache_path(own.path(), &archive, &picture, 128).unwrap();
+    assert!(cached.is_file());
+    // Nothing went into the cache shared with other programs.
+    assert_eq!(std::fs::read_dir(shared.path()).unwrap().count(), 0);
+    // The archive can no longer be unpacked, yet looks unchanged: a hit.
+    let size = std::fs::metadata(&archive).unwrap().len() as usize;
+    std::fs::write(&archive, vec![0; size]).unwrap();
+    set_modified(&archive, 1_000);
+    assert_eq!(thumbnail(), Ok(first));
+    // Changed: the cached thumbnail is not used.
+    set_modified(&archive, 2_000);
+    assert!(thumbnail().is_err());
+    // A picture on disk still goes to the shared cache.
+    let plain = thumbnails::thumbnail_of(
+        Some(shared.path()),
+        Some(own.path()),
+        &shelf.path().join("a.jpg"),
+        128,
+        &AtomicBool::new(false),
+    );
+    assert!(plain.unwrap().is_ok());
+    assert!(
+        thumbnails::cache_path(shared.path(), &shelf.path().join("a.jpg"), 128)
+            .unwrap()
+            .is_file()
     );
 }

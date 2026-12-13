@@ -699,9 +699,11 @@ impl Worker {
             let (jobs, inbox) = channel::<ThumbnailJob>();
             let inbox = Arc::new(Mutex::new(inbox));
             let cache = thumbnails::default_root();
+            let own = thumbnails::archive_root();
             for _ in 0..THUMBNAIL_THREADS {
                 let inbox = Arc::clone(&inbox);
                 let cache = cache.clone();
+                let own = own.clone();
                 let events = self.events.clone();
                 let ctx = self.ctx.clone();
                 std::thread::spawn(move || {
@@ -714,9 +716,13 @@ impl Worker {
                         let Ok((path, size, cancel)) = job else {
                             return;
                         };
-                        let Some(result) =
-                            thumbnails::thumbnail(cache.as_deref(), &path, size, &cancel)
-                        else {
+                        let Some(result) = thumbnails::thumbnail_of(
+                            cache.as_deref(),
+                            own.as_deref(),
+                            &path,
+                            size,
+                            &cancel,
+                        ) else {
                             continue;
                         };
                         // The app may already be gone; nothing to report to then.
