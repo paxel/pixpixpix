@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.0.0]
 
+### Internal
+- Workflow actions: paxel/gates v1.4.1 → v1.6.2; CodeQL runs on pull requests and weekly, Scorecard weekly; Rust 1.100.0 → 1.100.1 ([pix-162](https://github.com/paxel/pixpixpix/issues/162)).
+
 ---
 
 Historical changes have been moved to [OLDER_CHANGES.md](OLDER_CHANGES.md).
