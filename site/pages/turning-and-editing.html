@@ -56,6 +56,7 @@ view and in the overview. It lasts until pixpixpix quits.</p>
 <tr><td><kbd>Left</kbd> / <kbd>Right</kbd></td><td>in the pane: pick a file</td></tr>
 <tr><td><kbd>y</kbd></td><td>in the pane: take the picked file out of the collection</td></tr>
 <tr><td><kbd>Shift+Y</kbd></td><td>empty the collection, from anywhere</td></tr>
+<tr><td><kbd>Shift+V</kbd></td><td>copy and move the collected files into the current folder</td></tr>
 </tbody>
 </table>
 <p>On a file that is already collected the other key switches its mark, and the same key again
@@ -63,6 +64,14 @@ takes the file out. A file inside an archive can be collected to copy, not to mo
 <p>While files are collected, a pane at the bottom right shows their thumbnails, each saying
 whether the file is copied or moved. It is not part of the <kbd>Tab</kbd> round and stays away
 in movie mode and the slideshow.</p>
+<p><kbd>Shift+V</kbd> pastes into the folder of the file shown, in the overview into the folder
+of the selected file, and with the focus on the folder column into the folder highlighted there.
+The files that arrive leave the collection. When a name is taken in that folder, pixpixpix asks
+for each such file: <kbd>Enter</kbd> lands it under a free name like <code>name (2).jpg</code>,
+<kbd>r</kbd> replaces the file that is there, which goes to the trash, and <kbd>s</kbd> or
+<kbd>Esc</kbd> skips the file, which stays in the collection. Nothing is pasted into an
+archive. A file moved to another drive is copied and compared before the original is
+removed.</p>
 
 <h2>Metadata</h2>
 <p><kbd>i</kbd> opens a panel with camera, lens, exposure, capture date and location. The capture

@@ -2845,3 +2845,42 @@ fn the_collection_shows_in_a_pane_only_while_it_holds_files() {
             .is_none()
     );
 }
+
+#[test]
+fn a_taken_name_in_a_paste_is_asked_about_in_a_dialog() {
+    use pixpixpix::core::ClashChoice;
+    use pixpixpix::paste::{Clash, Outcome};
+
+    let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::C);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::V);
+    h.run();
+    h.state_mut().core.handle(Event::Pasted {
+        dir: PathBuf::from("/p"),
+        outcomes: vec![(PathBuf::from("/p/a.jpg"), Outcome::Clash)],
+    });
+    h.run();
+    h.get_by_label("\u{201c}a.jpg\u{201d} is already in \u{201c}p\u{201d}");
+    h.get_by_label("skip");
+    h.get_by_role_and_label(Role::Button, "Replace");
+    h.get_by_role_and_label(Role::Button, "Skip");
+    h.get_by_role_and_label(Role::Button, "Rename").click();
+    h.run();
+    assert!(h.state().commands.contains(&Command::Paste {
+        items: vec![(PathBuf::from("/p/a.jpg"), pixpixpix::core::Fate::Copy)],
+        dir: PathBuf::from("/p"),
+        clash: Clash::Rename,
+    }));
+    assert!(h.query_by_role_and_label(Role::Button, "Rename").is_none());
+    let _ = ClashChoice::Skip;
+    // What failed shows where the other errors do.
+    h.state_mut().core.handle(Event::Pasted {
+        dir: PathBuf::from("/p"),
+        outcomes: vec![(
+            PathBuf::from("/p/a.jpg"),
+            Outcome::Failed("Cannot copy a.jpg: no room".to_owned()),
+        )],
+    });
+    h.run();
+    h.get_by_label("Cannot copy a.jpg: no room");
+}

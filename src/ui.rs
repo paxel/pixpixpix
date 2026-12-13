@@ -9,10 +9,10 @@ use std::sync::Arc;
 use egui::{Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 
 use crate::core::{
-    About, BinPreview, Cat, Collected, DefaultRow, Defaults, DirColumn, EditsView, Event,
-    ExportView, Fate, Focus, InnerImages, JUMP_FORMAT_ERROR, JumpView, Key, KeyHint, KeyPress,
-    MetadataView, MotionKind, Note, Notice, Points, Region, Screen, Thumb, Toggle, TrashMark,
-    TrashSection, Video, VideoStep, View, Zoom, unturned,
+    About, BinPreview, Cat, ClashChoice, Collected, DefaultRow, Defaults, DirColumn, EditsView,
+    Event, ExportView, Fate, Focus, InnerImages, JUMP_FORMAT_ERROR, JumpView, Key, KeyHint,
+    KeyPress, MetadataView, MotionKind, Note, Notice, PasteClash, Points, Region, Screen, Thumb,
+    Toggle, TrashMark, TrashSection, Video, VideoStep, View, Zoom, unturned,
 };
 use crate::decode::DecodedImage;
 use crate::metadata::Strip;
@@ -347,6 +347,9 @@ pub fn show(ui: &mut egui::Ui, view: &View, textures: &mut Textures) -> Vec<Even
     }
     if let Some(asked) = &view.trash_section {
         show_trash_section(ui.ctx(), asked, &mut events);
+    }
+    if let Some(clash) = &view.paste_clash {
+        show_paste_clash(ui.ctx(), clash, &mut events);
     }
     if view.finishing_trash {
         show_finishing_trash(ui.ctx());
@@ -1381,6 +1384,60 @@ fn show_trash_section(ctx: &egui::Context, asked: &TrashSection, events: &mut Ve
         });
 }
 
+/// The question about a pasted file whose name is taken in the folder:
+/// rename, replace or skip.
+fn show_paste_clash(ctx: &egui::Context, clash: &PasteClash, events: &mut Vec<Event>) {
+    egui::Modal::new(egui::Id::unique("paste clash"))
+        .frame(
+            egui::Frame::NONE
+                .fill(BACKGROUND)
+                .inner_margin(24.0)
+                .corner_radius(8.0),
+        )
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new(format!(
+                    "\u{201c}{}\u{201d} is already in \u{201c}{}\u{201d}",
+                    clash.name,
+                    folder_name(&clash.dir)
+                ))
+                .color(TEXT)
+                .strong()
+                .size(18.0),
+            );
+            ui.add_space(6.0);
+            let verb = match clash.mark {
+                Fate::Copy => "copied",
+                Fate::Move => "moved",
+            };
+            let more = match clash.more {
+                0 => String::new(),
+                1 => " One more file waits with the same question.".to_owned(),
+                more => format!(" {more} more files wait with the same question."),
+            };
+            ui.label(
+                RichText::new(format!(
+                    "Rename lands the {verb} file under a free name. Replace sends the file \
+                     that is there to the trash. Skip leaves the file in the collection.{more}"
+                ))
+                .color(DIM_TEXT),
+            );
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                let choices = [
+                    ("Rename", ClashChoice::Rename),
+                    ("Replace", ClashChoice::Replace),
+                    ("Skip", ClashChoice::Skip),
+                ];
+                for (label, choice) in choices {
+                    if ui.button(RichText::new(label).color(TEXT)).clicked() {
+                        events.push(Event::PasteClash(choice));
+                    }
+                }
+            });
+        });
+}
+
 /// Where pixpixpix lives.
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
@@ -1800,6 +1857,7 @@ fn show_key_line(ui: &mut egui::Ui, view: &View, events: &mut Vec<Event>) {
             &view.rotation_error,
             &view.trash_error,
             &view.copy_error,
+            &view.paste_error,
         ];
         for error in errors.into_iter().flatten() {
             ui.label(RichText::new(error).color(ERROR_TEXT));

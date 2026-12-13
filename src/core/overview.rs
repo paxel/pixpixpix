@@ -172,8 +172,13 @@ impl Core {
         commands
     }
 
+    /// The file to select once its tile arrives in the scan to come.
+    pub(super) fn gallery_select(&mut self, path: Option<PathBuf>) {
+        self.gallery.select = path;
+    }
+
     /// Opens an empty overview of `root` and scans it.
-    fn scan_overview(&mut self, root: PathBuf) -> Vec<Command> {
+    pub(super) fn scan_overview(&mut self, root: PathBuf) -> Vec<Command> {
         self.gallery.scan = self.gallery.scan.wrapping_add(1);
         self.gallery.live.clear();
         self.view.overview = Some(Overview {

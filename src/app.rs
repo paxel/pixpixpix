@@ -20,8 +20,8 @@ use crate::helper;
 use crate::rotate::Rotation;
 use crate::video::{self, Playback, Report};
 use crate::{
-    annotate, decode, external, folder, launcher, metadata, motion, rotate, settings, startup,
-    thumbnails, trash, ui, unpack, watch,
+    annotate, decode, external, folder, launcher, metadata, motion, paste, rotate, settings,
+    startup, thumbnails, trash, ui, unpack, watch,
 };
 
 pub const APP_ID: &str = "io.github.paxel.pixpixpix";
@@ -583,6 +583,20 @@ impl Worker {
                     }
                 });
             }
+            Command::Paste { items, dir, clash } => {
+                let (items, dir, clash) = (items.clone(), dir.clone(), *clash);
+                // Copying takes its time.
+                self.run(move || {
+                    let outcomes = items
+                        .into_iter()
+                        .map(|(path, fate)| {
+                            let outcome = paste::paste(&path, fate, &dir, clash);
+                            (path, outcome)
+                        })
+                        .collect();
+                    Some(Event::Pasted { dir, outcomes })
+                });
+            }
             Command::DecodeCollected(path) => {
                 let path = path.clone();
                 self.run(move || {
@@ -878,6 +892,7 @@ impl App {
                 | Command::ScanSection { .. }
                 | Command::CheckCollected(_)
                 | Command::DecodeCollected(_)
+                | Command::Paste { .. }
                 | Command::CancelScan
                 | Command::DecodeThumbnail { .. }
                 | Command::CancelThumbnail(_)

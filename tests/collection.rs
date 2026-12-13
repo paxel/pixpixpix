@@ -4,8 +4,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use pixpixpix::core::{ClashChoice, PasteClash};
 use pixpixpix::core::{Collected, Command, Core, Event, Fate, Key, KeyPress, Notice, Screen};
 use pixpixpix::decode::DecodedImage;
+use pixpixpix::paste::{Clash, Landed, Outcome};
 
 fn image() -> DecodedImage {
     DecodedImage {
@@ -284,7 +286,7 @@ fn v_focuses_the_pane_and_v_or_esc_goes_back() {
     assert_eq!(core.view().collection_selected, Some(0));
     assert_eq!(
         key_names(&core),
-        ["Left/Right", "Y", "Shift+Y", "V/Esc", "?"]
+        ["Left/Right", "Y", "Shift+Y", "Shift+V", "V/Esc", "?"]
     );
     press(&mut core, Key::V);
     assert_eq!(core.view().collection_selected, None);
@@ -405,4 +407,277 @@ fn a_file_that_goes_while_the_pane_has_the_focus_keeps_the_pick_inside() {
     assert_eq!(core.view().collection_selected, Some(1));
     core.handle(Event::CollectedGone(vec![p("a.jpg"), p("b.jpg")]));
     assert_eq!(core.view().collection_selected, None);
+}
+
+/// The answer of the app to a paste into `/q`: every file landed there.
+fn all_landed(items: &[(PathBuf, Fate)]) -> Vec<(PathBuf, Outcome)> {
+    items
+        .iter()
+        .map(|(path, fate)| {
+            let landed = Landed {
+                source: path.clone(),
+                target: PathBuf::from("/q").join(path.file_name().unwrap()),
+                moved: *fate == Fate::Move,
+                replaced: false,
+            };
+            (path.clone(), Outcome::Landed(landed))
+        })
+        .collect()
+}
+
+/// [`three_collected`] moved on to the folder `/q`, showing `/q/z.jpg`.
+fn elsewhere() -> Core {
+    let mut core = three_collected();
+    core.handle(Event::Opened(PathBuf::from("/q/z.jpg")));
+    core.handle(Event::FolderListed {
+        dir: PathBuf::from("/q"),
+        result: Ok(vec![PathBuf::from("/q/z.jpg")]),
+    });
+    core
+}
+
+fn pasted(core: &mut Core, outcomes: Vec<(PathBuf, Outcome)>) -> Vec<Command> {
+    core.handle(Event::Pasted {
+        dir: PathBuf::from("/q"),
+        outcomes,
+    })
+}
+
+fn three() -> Vec<(PathBuf, Fate)> {
+    vec![
+        (p("a.jpg"), Fate::Copy),
+        (p("b.jpg"), Fate::Move),
+        (p("c.mp4"), Fate::Copy),
+    ]
+}
+
+#[test]
+fn shift_v_pastes_the_collection_into_the_folder_shown_and_empties_it() {
+    let mut core = elsewhere();
+    assert!(key_names(&core).contains(&"Shift+V"));
+    let commands = shift(&mut core, Key::V);
+    assert_eq!(
+        commands,
+        [Command::Paste {
+            items: three(),
+            dir: PathBuf::from("/q"),
+            clash: Clash::Ask,
+        }]
+    );
+    // A second press while it runs asks for nothing.
+    assert!(shift(&mut core, Key::V).is_empty());
+    pasted(&mut core, all_landed(&three()));
+    assert!(core.view().collection.is_empty());
+    assert_eq!(note(&core), Some("copied 2, moved 1"));
+    assert_eq!(core.view().paste_clash, None);
+    assert_eq!(core.view().paste_error, None);
+    // Nothing collected: nothing to paste.
+    assert!(shift(&mut core, Key::V).is_empty());
+    assert!(!key_names(&core).contains(&"Shift+V"));
+}
+
+#[test]
+fn shift_v_pastes_from_the_pane_too() {
+    let mut core = elsewhere();
+    press(&mut core, Key::V);
+    let commands = shift(&mut core, Key::V);
+    assert!(matches!(commands.as_slice(), [Command::Paste { .. }]));
+    pasted(&mut core, all_landed(&three()));
+    assert_eq!(core.view().collection_selected, None);
+}
+
+#[test]
+fn nothing_is_pasted_into_an_archive() {
+    let mut core = three_collected();
+    core.handle(Event::Opened(PathBuf::from("/q/c.cbz/1.jpg")));
+    core.handle(Event::FolderListed {
+        dir: PathBuf::from("/q/c.cbz"),
+        result: Ok(vec![PathBuf::from("/q/c.cbz/1.jpg")]),
+    });
+    assert!(shift(&mut core, Key::V).is_empty());
+    assert_eq!(core.view().key_line.notice, Some(Notice::ReadOnly));
+    assert_eq!(core.view().collection.len(), 3);
+}
+
+#[test]
+fn a_taken_name_is_asked_about_file_by_file() {
+    let mut core = elsewhere();
+    shift(&mut core, Key::V);
+    let mut outcomes = all_landed(&three());
+    outcomes[0].1 = Outcome::Clash;
+    outcomes[1].1 = Outcome::Clash;
+    pasted(&mut core, outcomes);
+    // The file that landed is out; the two others wait for their answer.
+    assert_eq!(
+        collected(&core),
+        [(p("a.jpg"), Fate::Copy), (p("b.jpg"), Fate::Move)]
+    );
+    assert_eq!(
+        core.view().paste_clash,
+        Some(PasteClash {
+            name: "a.jpg".to_owned(),
+            dir: PathBuf::from("/q"),
+            mark: Fate::Copy,
+            more: 1,
+        })
+    );
+    assert_eq!(key_names(&core), ["Enter", "R", "S/Esc", "?"]);
+    // Other keys wait.
+    assert!(press(&mut core, Key::Right).is_empty());
+    assert!(core.view().paste_clash.is_some());
+    // Rename the first.
+    let commands = press(&mut core, Key::Enter);
+    assert_eq!(
+        commands,
+        [Command::Paste {
+            items: vec![(p("a.jpg"), Fate::Copy)],
+            dir: PathBuf::from("/q"),
+            clash: Clash::Rename,
+        }]
+    );
+    assert_eq!(core.view().paste_clash, None);
+    // An answer while it runs is dropped.
+    assert!(core.handle(Event::PasteClash(ClashChoice::Skip)).is_empty());
+    pasted(&mut core, all_landed(&[(p("a.jpg"), Fate::Copy)]));
+    // Then the second is asked: skip it.
+    assert_eq!(
+        core.view()
+            .paste_clash
+            .as_ref()
+            .map(|c| (c.name.as_str(), c.more)),
+        Some(("b.jpg", 0))
+    );
+    assert!(press(&mut core, Key::S).is_empty());
+    assert_eq!(core.view().paste_clash, None);
+    // The skipped file stays collected.
+    assert_eq!(collected(&core), [(p("b.jpg"), Fate::Move)]);
+    assert_eq!(note(&core), Some("copied 2, skipped 1"));
+}
+
+#[test]
+fn replace_is_asked_for_with_r_or_a_click() {
+    for click in [false, true] {
+        let mut core = elsewhere();
+        shift(&mut core, Key::V);
+        let mut outcomes = all_landed(&three());
+        outcomes[1].1 = Outcome::Clash;
+        pasted(&mut core, outcomes);
+        let commands = if click {
+            core.handle(Event::PasteClash(ClashChoice::Replace))
+        } else {
+            press(&mut core, Key::R)
+        };
+        assert_eq!(
+            commands,
+            [Command::Paste {
+                items: vec![(p("b.jpg"), Fate::Move)],
+                dir: PathBuf::from("/q"),
+                clash: Clash::Replace,
+            }]
+        );
+        pasted(&mut core, all_landed(&[(p("b.jpg"), Fate::Move)]));
+        assert!(core.view().collection.is_empty());
+        assert_eq!(note(&core), Some("copied 2, moved 1"));
+    }
+}
+
+#[test]
+fn a_file_that_fails_stays_collected_and_says_why() {
+    let mut core = elsewhere();
+    shift(&mut core, Key::V);
+    let mut outcomes = all_landed(&three());
+    outcomes[0].1 = Outcome::Failed("Cannot copy a.jpg: no room".to_owned());
+    outcomes[1].1 = Outcome::Failed("Cannot move b.jpg: no room".to_owned());
+    outcomes[2].1 = Outcome::Gone;
+    pasted(&mut core, outcomes);
+    assert_eq!(
+        collected(&core),
+        [(p("a.jpg"), Fate::Copy), (p("b.jpg"), Fate::Move)]
+    );
+    assert_eq!(note(&core), Some("failed 2"));
+    assert_eq!(
+        core.view().paste_error.as_deref(),
+        Some("Cannot copy a.jpg: no room (and 1 more)")
+    );
+    // The next paste clears the error.
+    shift(&mut core, Key::V);
+    assert_eq!(core.view().paste_error, None);
+}
+
+#[test]
+fn a_file_moved_into_its_own_folder_just_leaves_the_collection() {
+    let mut core = three_collected();
+    let commands = shift(&mut core, Key::V);
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::Paste { dir, .. }] if dir == std::path::Path::new("/p")
+    ));
+    core.handle(Event::Pasted {
+        dir: PathBuf::from("/p"),
+        outcomes: vec![
+            (p("a.jpg"), Outcome::Clash),
+            (p("b.jpg"), Outcome::Same),
+            (p("c.mp4"), Outcome::Clash),
+        ],
+    });
+    assert_eq!(core.view().collection.len(), 2);
+    press(&mut core, Key::Escape);
+    press(&mut core, Key::Escape);
+    assert_eq!(note(&core), Some("skipped 2"));
+}
+
+#[test]
+fn in_the_overview_the_paste_goes_beside_the_selected_file_and_scans_again() {
+    let mut core = three_collected();
+    press(&mut core, Key::G);
+    core.handle(Event::OverviewSection {
+        scan: 1,
+        dir: PathBuf::from("/p/sub"),
+        files: vec![PathBuf::from("/p/sub/s.jpg")],
+    });
+    let overview = core.view().overview.as_ref().unwrap();
+    let at = overview
+        .tiles
+        .iter()
+        .position(|t| t.path == std::path::Path::new("/p/sub/s.jpg"))
+        .unwrap();
+    core.handle(Event::OpenTile(at));
+    press(&mut core, Key::G);
+    assert!(core.view().overview.is_some());
+    let commands = shift(&mut core, Key::V);
+    assert!(matches!(
+        commands.as_slice(),
+        [Command::Paste { dir, .. }] if dir == std::path::Path::new("/p/sub")
+    ));
+    let commands = core.handle(Event::Pasted {
+        dir: PathBuf::from("/p/sub"),
+        outcomes: vec![(
+            p("a.jpg"),
+            Outcome::Landed(Landed {
+                source: p("a.jpg"),
+                target: PathBuf::from("/p/sub/a.jpg"),
+                moved: false,
+                replaced: false,
+            }),
+        )],
+    });
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c, Command::ScanOverview { .. })),
+        "{commands:?}"
+    );
+}
+
+#[test]
+fn quitting_waits_for_a_paste_under_way() {
+    let mut core = elsewhere();
+    shift(&mut core, Key::V);
+    let quit = core.handle(Event::Key(KeyPress {
+        command: true,
+        ..KeyPress::plain(Key::Q)
+    }));
+    assert_eq!(quit, [Command::KeepOpen]);
+    let commands = pasted(&mut core, all_landed(&three()));
+    assert!(commands.contains(&Command::Quit));
 }

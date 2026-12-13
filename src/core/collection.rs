@@ -3,9 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Command, Core, Focus, Key, KeyHint, KeyPress};
+use super::{Command, Core, Focus, Key, KeyHint, KeyPress, Notice};
 use crate::decode::DecodedImage;
-use crate::folder;
+use crate::paste::{Clash, Landed, Outcome};
+use crate::{folder, unpack};
 
 /// What becomes of a collected file when the collection is pasted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,68 @@ pub struct Collected {
     pub thumbnail: Option<Result<DecodedImage, String>>,
 }
 
+/// The question about a collected file whose name is taken in the folder
+/// it is pasted into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasteClash {
+    /// The file's name.
+    pub name: String,
+    /// The folder it is pasted into.
+    pub dir: PathBuf,
+    pub mark: Fate,
+    /// How many more files wait with the same question.
+    pub more: usize,
+}
+
+/// An answer to a [`PasteClash`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClashChoice {
+    /// The file stays where it is, and in the collection.
+    Skip,
+    /// The file lands under the first free name `name (2).ext`.
+    Rename,
+    /// The file in the folder goes to the trash first.
+    Replace,
+}
+
+/// A paste under way.
+#[derive(Debug)]
+pub(super) struct Pasting {
+    /// The folder the files go into.
+    dir: PathBuf,
+    /// The files whose name is taken; the first one is asked about.
+    clashes: Vec<(PathBuf, Fate)>,
+    /// The files that arrived.
+    landed: Vec<Landed>,
+    skipped: usize,
+    /// Why files could not be copied or moved.
+    failed: Vec<String>,
+    /// Files are being copied or moved right now.
+    busy: bool,
+}
+
+/// The keys while a [`PasteClash`] is asked.
+pub(super) const CLASH_KEYS: &[KeyHint] = &[
+    KeyHint {
+        keys: "Enter",
+        action: "rename",
+    },
+    KeyHint {
+        keys: "R",
+        action: "replace",
+    },
+    KeyHint {
+        keys: "S/Esc",
+        action: "skip",
+    },
+];
+
+/// Listed with [`PANE_KEY`].
+pub(super) const PASTE_KEY: KeyHint = KeyHint {
+    keys: "Shift+V",
+    action: "paste here",
+};
+
 /// The keys of the collection's pane while it has the focus.
 pub(super) const PANE_KEYS: &[KeyHint] = &[
     KeyHint {
@@ -38,6 +101,7 @@ pub(super) const PANE_KEYS: &[KeyHint] = &[
         keys: "Shift+Y",
         action: "empty the collection",
     },
+    PASTE_KEY,
     KeyHint {
         keys: "V/Esc",
         action: "back",
@@ -141,6 +205,7 @@ impl Core {
                 );
                 self.pick_collected(selected.min(count.saturating_sub(1)));
             }
+            Key::V if key.shift => return self.paste_here(),
             Key::V | Key::Escape => self.view.collection_selected = None,
             _ => {}
         }
@@ -170,6 +235,200 @@ impl Core {
         self.view.collection_selected = None;
         self.collection_picked = 0;
         self.tell("collection emptied".to_owned(), false);
+    }
+
+    /// Whether files are being copied or moved right now.
+    pub(super) fn pasting(&self) -> bool {
+        self.pasting.as_ref().is_some_and(|pasting| pasting.busy)
+    }
+
+    /// The folder `Shift`+`v` pastes into: the one highlighted in the dir
+    /// column while it has the focus, else the folder of the file selected
+    /// in the overview, else the folder of the file shown.
+    fn paste_dir(&self) -> Option<PathBuf> {
+        let highlighted = self
+            .view
+            .dir_column
+            .as_ref()
+            .filter(|_| self.view.focus == Focus::Dirs)
+            .and_then(|column| column.dirs.get(column.highlight?).cloned());
+        if highlighted.is_some() {
+            return highlighted;
+        }
+        match &self.view.overview {
+            Some(overview) if overview.bin => None,
+            Some(overview) => self
+                .selected_path()
+                .and_then(|path| path.parent().map(Path::to_path_buf))
+                .or_else(|| Some(overview.root.clone())),
+            None => self.dir.clone(),
+        }
+    }
+
+    /// `Shift`+`v`: the collected files are copied and moved into the
+    /// current folder, off the UI thread. Nothing changes inside an
+    /// archive.
+    pub(super) fn paste_here(&mut self) -> Vec<Command> {
+        if self.pasting.is_some() || self.view.collection.is_empty() {
+            return Vec::new();
+        }
+        let Some(dir) = self.paste_dir() else {
+            return Vec::new();
+        };
+        if unpack::is_archived(&dir) {
+            self.view.key_line.notice = Some(Notice::ReadOnly);
+            return Vec::new();
+        }
+        self.view.key_line.notice = None;
+        self.view.paste_error = None;
+        let items = self
+            .view
+            .collection
+            .iter()
+            .map(|file| (file.path.clone(), file.mark))
+            .collect();
+        self.pasting = Some(Pasting {
+            dir: dir.clone(),
+            clashes: Vec::new(),
+            landed: Vec::new(),
+            skipped: 0,
+            failed: Vec::new(),
+            busy: true,
+        });
+        vec![Command::Paste {
+            items,
+            dir,
+            clash: Clash::Ask,
+        }]
+    }
+
+    /// A [`Command::Paste`] finished: the files that arrived, and those
+    /// that are gone or were there already, leave the collection; the ones
+    /// whose name is taken are asked about, one by one.
+    pub(super) fn pasted(&mut self, dir: &Path, outcomes: Vec<(PathBuf, Outcome)>) -> Vec<Command> {
+        let marks: Vec<(PathBuf, Fate)> = self
+            .view
+            .collection
+            .iter()
+            .map(|file| (file.path.clone(), file.mark))
+            .collect();
+        let Some(pasting) = self.pasting.as_mut().filter(|p| p.dir == dir) else {
+            return Vec::new();
+        };
+        pasting.busy = false;
+        let mut out = Vec::new();
+        for (path, outcome) in outcomes {
+            match outcome {
+                Outcome::Landed(landed) => {
+                    pasting.landed.push(landed);
+                    out.push(path);
+                }
+                Outcome::Same | Outcome::Gone => out.push(path),
+                Outcome::Clash => {
+                    let mark = marks.iter().find(|(known, _)| *known == path);
+                    if let Some((_, mark)) = mark {
+                        pasting.clashes.push((path, *mark));
+                    }
+                }
+                Outcome::Failed(message) => pasting.failed.push(message),
+            }
+        }
+        self.uncollect(&out);
+        self.next_clash()
+    }
+
+    /// Asks about the next file whose name is taken, or ends the paste.
+    fn next_clash(&mut self) -> Vec<Command> {
+        let Some(pasting) = &self.pasting else {
+            return Vec::new();
+        };
+        let Some((path, mark)) = pasting.clashes.first() else {
+            return self.finish_paste();
+        };
+        self.view.paste_clash = Some(PasteClash {
+            name: folder::file_name(path),
+            dir: pasting.dir.clone(),
+            mark: *mark,
+            more: pasting.clashes.len().saturating_sub(1),
+        });
+        Vec::new()
+    }
+
+    /// The answer about the file whose name is taken.
+    pub(super) fn answer_clash(&mut self, choice: ClashChoice) -> Vec<Command> {
+        let Some(pasting) = self.pasting.as_mut().filter(|p| !p.busy) else {
+            return Vec::new();
+        };
+        if pasting.clashes.is_empty() {
+            return Vec::new();
+        }
+        let (path, mark) = pasting.clashes.remove(0);
+        self.view.paste_clash = None;
+        let clash = match choice {
+            ClashChoice::Skip => {
+                pasting.skipped = pasting.skipped.saturating_add(1);
+                return self.next_clash();
+            }
+            ClashChoice::Rename => Clash::Rename,
+            ClashChoice::Replace => Clash::Replace,
+        };
+        pasting.busy = true;
+        vec![Command::Paste {
+            items: vec![(path, mark)],
+            dir: pasting.dir.clone(),
+            clash,
+        }]
+    }
+
+    /// The paste is over: a note says how many files were copied, moved
+    /// and skipped, and the first failure shows. An open overview is
+    /// scanned again, since its folders changed.
+    fn finish_paste(&mut self) -> Vec<Command> {
+        let Some(pasting) = self.pasting.take() else {
+            return Vec::new();
+        };
+        self.view.paste_clash = None;
+        let moved = pasting.landed.iter().filter(|l| l.moved).count();
+        let copied = pasting.landed.len().saturating_sub(moved);
+        let parts: Vec<String> = [
+            (copied, "copied"),
+            (moved, "moved"),
+            (pasting.skipped, "skipped"),
+            (pasting.failed.len(), "failed"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{what} {count}"))
+        .collect();
+        let text = if parts.is_empty() {
+            "nothing to paste here".to_owned()
+        } else {
+            parts.join(", ")
+        };
+        self.tell(text, false);
+        self.view.paste_error =
+            pasting
+                .failed
+                .first()
+                .map(|first| match pasting.failed.len().saturating_sub(1) {
+                    0 => first.clone(),
+                    more => format!("{first} (and {more} more)"),
+                });
+        let mut commands = Vec::new();
+        let rescan = self
+            .view
+            .overview
+            .as_ref()
+            .filter(|overview| !overview.bin && !pasting.landed.is_empty())
+            .map(|overview| (overview.root.clone(), overview.scanning));
+        if let Some((root, scanning)) = rescan {
+            self.gallery_select(self.selected_path());
+            if scanning {
+                commands.push(Command::CancelScan);
+            }
+            commands.extend(self.scan_overview(root));
+        }
+        commands
     }
 
     /// The pane loses the focus when its last file goes, and its pick never

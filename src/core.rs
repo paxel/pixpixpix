@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::decode::{DecodedImage, Frame};
 use crate::metadata::{Metadata, Strip};
+use crate::paste::{Clash, Outcome};
 use crate::rotate::Rotation;
 use crate::settings::Settings;
 use crate::startup::NoFile;
@@ -27,7 +28,7 @@ pub use edits::{
 };
 use edits::{Dialog, Edits, Exporting};
 
-pub use collection::{Collected, Fate};
+pub use collection::{ClashChoice, Collected, Fate, PasteClash};
 use info::Info;
 pub use info::{DATE_FORMAT_ERROR, MetadataView};
 
@@ -333,6 +334,13 @@ pub enum Event {
     },
     /// The [`Command::ScanOverview`] with this number found every folder.
     OverviewScanned(u64),
+    /// A [`Command::Paste`] finished: what became of each file.
+    Pasted {
+        dir: PathBuf,
+        outcomes: Vec<(PathBuf, Outcome)>,
+    },
+    /// The answer to the [`PasteClash`] asked.
+    PasteClash(ClashChoice),
     /// A [`Command::DecodeCollected`] finished.
     CollectedDecoded {
         path: PathBuf,
@@ -577,6 +585,14 @@ pub enum Command {
         scan: u64,
         root: PathBuf,
         dots: bool,
+    },
+    /// Copy or move each of `items` into the folder `dir`, off the UI
+    /// thread, a taken name handled as `clash` says; answered by one
+    /// [`Event::Pasted`].
+    Paste {
+        items: Vec<(PathBuf, Fate)>,
+        dir: PathBuf,
+        clash: Clash,
     },
     /// Make the thumbnail of a collected file for the pane; answered by an
     /// [`Event::CollectedDecoded`].
@@ -1849,6 +1865,10 @@ pub struct View {
     pub collection: Vec<Collected>,
     /// The file picked in the collection's pane while it has the focus.
     pub collection_selected: Option<usize>,
+    /// The question about a pasted file whose name is taken.
+    pub paste_clash: Option<PasteClash>,
+    /// Why files of the last paste could not be copied or moved.
+    pub paste_error: Option<String>,
     /// While movie mode shows the picture alone.
     pub show: Option<ShowView>,
     /// While the time to jump to in the video is asked for.
@@ -1913,6 +1933,8 @@ pub struct Core {
     /// The file last picked in the collection's pane, picked again when the
     /// pane gets the focus back.
     collection_picked: usize,
+    /// The paste of the collection under way.
+    pasting: Option<collection::Pasting>,
     /// Files `u` asked the trash to put back and that are not reported back
     /// yet.
     restoring: BTreeSet<PathBuf>,
@@ -2138,6 +2160,8 @@ impl Core {
                 note: None,
                 collection: Vec::new(),
                 collection_selected: None,
+                paste_clash: None,
+                paste_error: None,
                 show: None,
                 jump: None,
                 blend: None,
@@ -2164,6 +2188,7 @@ impl Core {
             trashed: Vec::new(),
             undo_waiting: None,
             collection_picked: 0,
+            pasting: None,
             restoring: BTreeSet::new(),
             animated: BTreeSet::new(),
             animation: None,
@@ -2234,7 +2259,10 @@ impl Core {
 
     /// Whether files are on their way to or from the trash.
     fn moving(&self) -> bool {
-        !self.trashing.is_empty() || self.undo_waiting.is_some() || !self.restoring.is_empty()
+        !self.trashing.is_empty()
+            || self.undo_waiting.is_some()
+            || !self.restoring.is_empty()
+            || self.pasting()
     }
 
     /// `Ctrl`+`q` or the window's close button: quits, after the files on
@@ -2302,6 +2330,8 @@ impl Core {
                 }
                 self.trashed(&path, result)
             }
+            Event::Pasted { dir, outcomes } => self.pasted(&dir, outcomes),
+            Event::PasteClash(choice) => self.answer_clash(choice),
             Event::CollectedDecoded { path, result } => {
                 self.collected_decoded(&path, result);
                 Vec::new()
@@ -2686,26 +2716,27 @@ impl Core {
         if !self.covered() && self.view.overview.is_none() {
             self.publish_pane_keys();
         }
-        // While files are collected their pane is a key away.
-        if !self.view.collection.is_empty()
-            && !self.covered()
-            && let Some(at) = self
-                .view
-                .key_line
-                .keys
+        // While files are collected their pane and the paste are a key
+        // away: after the keys that collect, or before the keys of every
+        // screen.
+        if !self.view.collection.is_empty() && !self.covered() {
+            let keys = &mut self.view.key_line.keys;
+            let at = keys
                 .iter()
                 .position(|k| k.keys == "Shift+C/X")
-        {
-            self.view
-                .key_line
-                .keys
-                .insert(at.saturating_add(1), collection::PANE_KEY);
+                .map(|at| at.saturating_add(1))
+                .or_else(|| keys.iter().position(|k| k.keys == "S"))
+                .unwrap_or(keys.len());
+            keys.splice(at..at, [collection::PANE_KEY, collection::PASTE_KEY]);
         }
         if self.view.collection_selected.is_some() && !self.covered() {
             self.view.key_line.keys = collection::PANE_KEYS.to_vec();
         }
         if self.dialog.is_some() {
             self.view.key_line.keys = SAVE_DIALOG_KEYS.to_vec();
+        }
+        if self.view.paste_clash.is_some() {
+            self.view.key_line.keys = collection::CLASH_KEYS.to_vec();
         }
         if self.view.trash_section.is_some() {
             self.view.key_line.keys = TRASH_SECTION_KEYS.to_vec();
@@ -3694,6 +3725,16 @@ impl Core {
                 _ => Vec::new(),
             };
         }
+        // The question about a taken name takes every key but quit.
+        if self.view.paste_clash.is_some() {
+            return match (key.key, key.command) {
+                (Key::Q, true) => self.quit(),
+                (Key::Enter, false) => self.answer_clash(ClashChoice::Rename),
+                (Key::R, false) => self.answer_clash(ClashChoice::Replace),
+                (Key::S | Key::Escape, false) => self.answer_clash(ClashChoice::Skip),
+                _ => Vec::new(),
+            };
+        }
         // The whole collection goes from every screen.
         if key.key == Key::Y && key.shift && !key.command {
             self.empty_collection();
@@ -3748,7 +3789,8 @@ impl Core {
         }
         match (key.key, key.command) {
             (Key::Q, true) => self.quit(),
-            (Key::V, false) if !key.shift => self.focus_collection(),
+            (Key::V, false) if key.shift => self.paste_here(),
+            (Key::V, false) => self.focus_collection(),
             (Key::S, false) => self.open_settings(),
             (Key::F1, false) => self.open_about(),
             (Key::F, false) if key.shift => self.enter_show(),
