@@ -912,7 +912,7 @@ impl Core {
                 Key::Left | Key::Right => video || (!key.shift && !key.alt),
                 Key::Space => video,
                 Key::Up | Key::Down => self.inner.is_some(),
-                Key::X | Key::G | Key::N | Key::B | Key::Tab => true,
+                Key::D | Key::G | Key::N | Key::B | Key::Tab => true,
                 Key::Enter => {
                     self.open_dialog();
                     return Some(Vec::new());

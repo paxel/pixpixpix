@@ -77,6 +77,7 @@ pub enum Key {
     T,
     A,
     J,
+    D,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -721,6 +722,7 @@ fn key_named(name: &str) -> Option<Key> {
         "T" => Key::T,
         "A" => Key::A,
         "J" => Key::J,
+        "D" => Key::D,
         _ => return None,
     })
 }
@@ -811,7 +813,7 @@ const IMAGE_VIEW_KEYS: &[KeyHint] = &[
         action: "info",
     },
     KeyHint {
-        keys: "X",
+        keys: "D",
         action: "trash",
     },
     KeyHint {
@@ -897,7 +899,7 @@ const BIN_PREVIEW_KEYS: &[KeyHint] = &[
     },
 ];
 
-/// The keys while `Shift`+`x` asks.
+/// The keys while `Shift`+`d` asks.
 const TRASH_SECTION_KEYS: &[KeyHint] = &[
     KeyHint {
         keys: "Enter",
@@ -1222,7 +1224,7 @@ const GALLERY_KEYS: &[KeyHint] = &[
         action: "open in another app",
     },
     KeyHint {
-        keys: "X",
+        keys: "D",
         action: "trash",
     },
     KeyHint {
@@ -1393,7 +1395,7 @@ pub struct BinItem {
     pub deleted: i64,
 }
 
-/// The question before `Shift`+`x` trashes every file of a folder.
+/// The question before `Shift`+`d` trashes every file of a folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrashSection {
     pub dir: PathBuf,
@@ -1725,7 +1727,7 @@ pub struct View {
     pub settings_open: bool,
     /// The About page, opened from the settings screen.
     pub about: Option<About>,
-    /// `Shift`+`x` in the overview asks before trashing a folder's files.
+    /// `Shift`+`d` in the overview asks before trashing a folder's files.
     pub trash_section: Option<TrashSection>,
     /// A file of the bin view shown large by `Enter`.
     pub bin_preview: Option<BinPreview>,
@@ -2480,7 +2482,7 @@ impl Core {
         if self.view.overview.is_some() && !self.covered() {
             let mut keys = overview_keys(self.view.focus, self.view.dir_column.is_some());
             if !self.trashed.is_empty()
-                && let Some(at) = keys.iter().position(|k| k.keys == "X")
+                && let Some(at) = keys.iter().position(|k| k.keys == "D")
             {
                 keys.insert(at.saturating_add(1), UNDO_TRASH_KEY);
             }
@@ -2511,7 +2513,7 @@ impl Core {
                 }
             }
             if !self.trashed.is_empty()
-                && let Some(at) = keys.iter().position(|k| k.keys == "X")
+                && let Some(at) = keys.iter().position(|k| k.keys == "D")
             {
                 keys.insert(at.saturating_add(1), UNDO_TRASH_KEY);
             }
@@ -3513,7 +3515,7 @@ impl Core {
             (Key::G, false) if self.view.overview.as_ref().is_some_and(|o| o.bin) => Vec::new(),
             (Key::G, false) => self.toggle_overview(),
             (Key::T, false) => self.toggle_bin(),
-            (Key::X, false)
+            (Key::D, false)
                 if key.shift && self.view.overview.is_some() && self.view.focus == Focus::Image =>
             {
                 self.ask_trash_section();
@@ -4091,7 +4093,7 @@ impl Core {
                 Vec::new()
             }
             Key::Enter => self.write_rotation(),
-            Key::X => self.trash(),
+            Key::D => self.trash(),
             Key::U => self.undo_trash(),
             Key::C => self.copy(),
             Key::Space => self.toggle_play(),
@@ -4178,7 +4180,7 @@ impl Core {
     /// A trashed file is gone from the folder and the overview for good. A
     /// file that could not be trashed is back in navigation, and the failure
     /// is shown, after any
-    /// other of the same `x`.
+    /// other of the same `d`.
     fn trashed(&mut self, path: &Path, result: Result<(), String>) -> Vec<Command> {
         self.trashing.remove(path);
         if let Err(message) = result {

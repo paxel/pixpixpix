@@ -419,7 +419,7 @@ fn the_key_line_lists_the_keys_of_the_focused_area() {
             "Shift+C",
             "O",
             "I",
-            "X",
+            "D",
             "P",
             "G",
             "N",

@@ -147,7 +147,7 @@ fn starting_on_the_mov_of_a_live_photo_shows_the_photo() {
 #[test]
 fn x_on_a_live_photo_trashes_the_photo_and_its_mov() {
     let mut core = browsing("IMG_1.HEIC", LIVE);
-    let commands = press(&mut core, Key::X);
+    let commands = press(&mut core, Key::D);
     assert_eq!(
         commands.get(..2),
         Some(
@@ -169,7 +169,7 @@ fn x_on_a_live_photo_trashes_the_photo_and_its_mov() {
 #[test]
 fn a_mov_that_cannot_be_trashed_comes_back_on_its_own_and_says_so() {
     let mut core = browsing("IMG_1.HEIC", LIVE);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     trashed(&mut core, "IMG_1.HEIC", Ok(()));
     trashed(
         &mut core,
@@ -189,7 +189,7 @@ fn a_mov_that_cannot_be_trashed_comes_back_on_its_own_and_says_so() {
 #[test]
 fn when_both_files_cannot_be_trashed_both_failures_show() {
     let mut core = browsing("IMG_1.HEIC", LIVE);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     trashed(
         &mut core,
         "IMG_1.HEIC",

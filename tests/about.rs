@@ -118,7 +118,7 @@ fn the_open_page_takes_every_key_but_quit() {
     let mut core = browsing();
     press(&mut core, Key::F1);
     let shown = core.view().screen.clone();
-    for key in [Key::Right, Key::N, Key::B, Key::G, Key::S, Key::X, Key::I] {
+    for key in [Key::Right, Key::N, Key::B, Key::G, Key::S, Key::D, Key::I] {
         assert!(press(&mut core, key).is_empty(), "{key:?}");
     }
     assert!(core.view().about.is_some());

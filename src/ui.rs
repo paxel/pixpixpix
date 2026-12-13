@@ -190,6 +190,7 @@ fn map_key(key: egui::Key) -> Option<Key> {
         egui::Key::T => Key::T,
         egui::Key::A => Key::A,
         egui::Key::J => Key::J,
+        egui::Key::D => Key::D,
         _ => return None,
     })
 }
@@ -1107,7 +1108,7 @@ fn show_bin_preview(ui: &mut egui::Ui, preview: &BinPreview, textures: &mut Text
     }
 }
 
-/// The question before `Shift`+`x` trashes every file of a folder.
+/// The question before `Shift`+`d` trashes every file of a folder.
 fn show_trash_section(ctx: &egui::Context, asked: &TrashSection, events: &mut Vec<Event>) {
     egui::Modal::new(egui::Id::unique("trash section"))
         .frame(

@@ -853,12 +853,12 @@ fn enter_writes_the_rotation_and_a_failure_shows_in_the_key_line() {
 }
 
 #[test]
-fn x_reaches_the_core_and_a_failure_shows_in_the_key_line() {
+fn d_reaches_the_core_and_a_failure_shows_in_the_key_line() {
     let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
     h.run();
-    h.get_by_label("X");
+    h.get_by_label("D");
     h.get_by_label("trash");
-    h.key_press(egui::Key::X);
+    h.key_press(egui::Key::D);
     h.run();
     assert_eq!(
         h.state().commands.first(),
@@ -1244,7 +1244,7 @@ fn a_tile_on_its_way_to_the_trash_is_drawn_with_a_bin_until_it_is_there() {
         "/p",
         &["/p/a.jpg".into(), "/p/b.jpg".into()],
     );
-    h.key_press(egui::Key::X);
+    h.key_press(egui::Key::D);
     h.run();
     h.get_by_role_and_label(Role::Button, "a.jpg, on its way to the trash");
     h.state_mut().core.handle(Event::Trashed {
@@ -1265,7 +1265,7 @@ fn u_while_the_file_is_on_its_way_draws_the_tile_coming_back() {
         "/p",
         &["/p/a.jpg".into(), "/p/b.jpg".into()],
     );
-    h.key_press(egui::Key::X);
+    h.key_press(egui::Key::D);
     h.run();
     h.key_press(egui::Key::U);
     h.run();
@@ -2590,7 +2590,7 @@ fn the_question_before_trashing_a_folder_answers_by_click() {
     });
     let mut h = harness(core);
     h.run();
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::X);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::D);
     h.run();
     h.get_by_label("Trash the 1 file in \u{201c}p\u{201d}?");
     h.state_mut().commands.clear();

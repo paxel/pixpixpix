@@ -308,7 +308,7 @@ fn key_line_lists_the_image_view_keys() {
             "Shift+C",
             "O",
             "I",
-            "X",
+            "D",
             "P",
             "G",
             "N",

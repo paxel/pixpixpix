@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.0.0]
 
+### Changed
+- `d` moves a file to the trash and `Shift+D` trashes a folder's files in the overview; `x` and `Shift+X` no longer do ([pix-163](https://github.com/paxel/pixpixpix/issues/163)).
+
 ### Internal
 - Workflow actions: paxel/gates v1.4.1 → v1.6.2; CodeQL runs on pull requests and weekly, Scorecard weekly; Rust 1.100.0 → 1.100.1 ([pix-162](https://github.com/paxel/pixpixpix/issues/162)).
 

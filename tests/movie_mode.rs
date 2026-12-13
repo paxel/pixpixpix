@@ -186,7 +186,7 @@ fn bare_arrows_seek_and_no_other_file_is_stepped_to() {
 fn the_keys_of_the_image_view_do_nothing_in_movie_mode() {
     let mut core = watching();
     for key in [
-        Key::X,
+        Key::D,
         Key::G,
         Key::T,
         Key::I,
@@ -244,7 +244,7 @@ fn a_paused_film_says_where_it_stands_until_it_plays_on() {
     assert_eq!(press(&mut core, Key::Space), [Command::PauseVideo]);
     assert_eq!(note(&core), Some(("0:42:10 / 1:58:00 paused", true)));
     // Another key leaves it standing; a track taken stays as well.
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     assert_eq!(note(&core), Some(("0:42:10 / 1:58:00 paused", true)));
     press(&mut core, Key::A);
     core.handle(Event::VideoNote {

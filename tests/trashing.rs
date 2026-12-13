@@ -1,4 +1,4 @@
-//! Seam 1: the app core's `x`: moving the current file to the trash.
+//! Seam 1: the app core's `d`: moving the current file to the trash.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -81,9 +81,9 @@ fn no_images() -> Screen {
 }
 
 #[test]
-fn x_trashes_the_file_and_shows_the_next_at_once() {
+fn d_trashes_the_file_and_shows_the_next_at_once() {
     let mut core = browsing("b.jpg", &["a.jpg", "b.jpg", "c.jpg"]);
-    assert_eq!(press(&mut core, Key::X), [Command::Trash(p("b.jpg"))]);
+    assert_eq!(press(&mut core, Key::D), [Command::Trash(p("b.jpg"))]);
     assert_eq!(core.view().screen, shown("c.jpg"));
     assert_eq!(band(&core), ["a.jpg", "c.jpg"]);
     assert!(trashed(&mut core, "b.jpg", Ok(())).is_empty());
@@ -94,7 +94,7 @@ fn x_trashes_the_file_and_shows_the_next_at_once() {
 #[test]
 fn trashing_the_last_file_shows_the_previous_one() {
     let mut core = browsing("c.jpg", &["a.jpg", "b.jpg", "c.jpg"]);
-    assert_eq!(press(&mut core, Key::X), [Command::Trash(p("c.jpg"))]);
+    assert_eq!(press(&mut core, Key::D), [Command::Trash(p("c.jpg"))]);
     assert_eq!(core.view().screen, shown("b.jpg"));
 }
 
@@ -102,7 +102,7 @@ fn trashing_the_last_file_shows_the_previous_one() {
 fn trashing_the_only_file_says_no_images_and_opens_the_dir_column() {
     let mut core = browsing("a.jpg", &["a.jpg"]);
     assert_eq!(
-        press(&mut core, Key::X),
+        press(&mut core, Key::D),
         [
             Command::Trash(p("a.jpg")),
             Command::ListDirs(PathBuf::from("/")),
@@ -133,7 +133,7 @@ fn trashing_the_only_file_focuses_an_open_dir_column() {
     press(&mut core, Key::N);
     press(&mut core, Key::Tab);
     assert_eq!(core.view().focus, Focus::Image);
-    assert_eq!(press(&mut core, Key::X), [Command::Trash(p("a.jpg"))]);
+    assert_eq!(press(&mut core, Key::D), [Command::Trash(p("a.jpg"))]);
     assert_eq!(core.view().focus, Focus::Dirs);
     assert!(core.view().dir_column.is_some());
 }
@@ -141,7 +141,7 @@ fn trashing_the_only_file_focuses_an_open_dir_column() {
 #[test]
 fn a_failed_trash_shows_why_and_the_file_comes_back() {
     let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     assert_eq!(core.view().screen, shown("b.jpg"));
     let commands = trashed(
         &mut core,
@@ -164,7 +164,7 @@ fn a_failed_trash_shows_why_and_the_file_comes_back() {
 #[test]
 fn a_failed_trash_of_the_only_file_shows_it_again() {
     let mut core = browsing("a.jpg", &["a.jpg"]);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     assert_eq!(core.view().screen, no_images());
     let commands = trashed(&mut core, "a.jpg", Err("Cannot trash a.jpg: busy".into()));
     assert_eq!(commands, [Command::Decode(p("a.jpg"))]);
@@ -178,7 +178,7 @@ fn a_failed_trash_of_the_only_file_shows_it_again() {
 #[test]
 fn the_watcher_reporting_the_removal_does_not_step_again() {
     let mut core = browsing("a.jpg", &["a.jpg", "b.jpg", "c.jpg"]);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     assert!(listed(&mut core, &["b.jpg", "c.jpg"]).is_empty());
     assert_eq!(core.view().screen, shown("b.jpg"));
     trashed(&mut core, "a.jpg", Ok(()));
@@ -190,7 +190,7 @@ fn the_watcher_reporting_the_removal_does_not_step_again() {
 #[test]
 fn a_listing_taken_before_the_trash_does_not_bring_the_file_back() {
     let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     assert!(listed(&mut core, &["a.jpg", "b.jpg"]).is_empty());
     assert_eq!(band(&core), ["b.jpg"]);
     press(&mut core, Key::Left);
@@ -200,7 +200,7 @@ fn a_listing_taken_before_the_trash_does_not_bring_the_file_back() {
 #[test]
 fn a_trashed_file_stays_gone_without_the_watcher() {
     let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     trashed(&mut core, "a.jpg", Ok(()));
     // `.` in the dir column looks at the last listing again.
     press(&mut core, Key::N);
@@ -216,7 +216,7 @@ fn the_pending_rotation_goes_with_the_file() {
     let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
     press(&mut core, Key::R);
     assert_eq!(core.view().rotation, Rotation::Right);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     assert_eq!(core.view().rotation, Rotation::None);
 }
 
@@ -230,39 +230,47 @@ fn a_broken_file_can_be_trashed() {
         result: Err("unexpected end of file".into()),
     });
     decoded(&mut core, "b.jpg");
-    assert_eq!(press(&mut core, Key::X), [Command::Trash(p("a.jpg"))]);
+    assert_eq!(press(&mut core, Key::D), [Command::Trash(p("a.jpg"))]);
     assert_eq!(core.view().screen, shown("b.jpg"));
 }
 
 #[test]
-fn x_waits_for_the_folder_listing() {
+fn d_waits_for_the_folder_listing() {
     let (mut core, _) = Core::start(Ok(p("a.jpg")));
     decoded(&mut core, "a.jpg");
-    assert!(press(&mut core, Key::X).is_empty());
+    assert!(press(&mut core, Key::D).is_empty());
     core.handle(Event::FirstFrameShown);
-    assert!(press(&mut core, Key::X).is_empty());
+    assert!(press(&mut core, Key::D).is_empty());
     assert_eq!(core.view().screen, shown("a.jpg"));
 }
 
 #[test]
-fn x_belongs_to_the_image_view() {
+fn x_alone_does_nothing() {
+    let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
+    assert!(press(&mut core, Key::X).is_empty());
+    assert_eq!(core.view().screen, shown("a.jpg"));
+    assert_eq!(band(&core), ["a.jpg", "b.jpg"]);
+}
+
+#[test]
+fn d_belongs_to_the_image_view() {
     let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
     press(&mut core, Key::B);
-    assert!(press(&mut core, Key::X).is_empty());
+    assert!(press(&mut core, Key::D).is_empty());
     press(&mut core, Key::Escape);
     press(&mut core, Key::N);
-    assert!(press(&mut core, Key::X).is_empty());
+    assert!(press(&mut core, Key::D).is_empty());
     press(&mut core, Key::N);
     press(&mut core, Key::S);
-    assert!(press(&mut core, Key::X).is_empty());
+    assert!(press(&mut core, Key::D).is_empty());
     assert_eq!(core.view().screen, shown("a.jpg"));
 }
 
 #[test]
-fn the_key_line_lists_x() {
+fn the_key_line_lists_d() {
     let core = browsing("a.jpg", &["a.jpg"]);
     let keys = &core.view().key_line.keys;
-    assert!(keys.iter().any(|k| k.keys == "X" && k.action == "trash"));
+    assert!(keys.iter().any(|k| k.keys == "D" && k.action == "trash"));
 }
 
 fn restored(core: &mut Core, names: &[&str], result: Result<(), String>) -> Vec<Command> {
@@ -292,9 +300,9 @@ fn hint(core: &Core, keys: &str) -> Option<&'static str> {
 fn u_puts_the_trashed_files_back_newest_first() {
     let mut core = browsing("a.jpg", &["a.jpg", "b.jpg", "c.jpg"]);
     assert_eq!(hint(&core, "U"), None);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     trashed(&mut core, "a.jpg", Ok(()));
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     trashed(&mut core, "b.jpg", Ok(()));
     assert_eq!(hint(&core, "U"), Some("undo trash"));
     assert_eq!(
@@ -312,7 +320,7 @@ fn u_puts_the_trashed_files_back_newest_first() {
 #[test]
 fn a_restored_file_shows_and_its_folder_is_read_again() {
     let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     trashed(&mut core, "a.jpg", Ok(()));
     assert_eq!(current(&core), Some(p("b.jpg")));
     press(&mut core, Key::U);
@@ -324,7 +332,7 @@ fn a_restored_file_shows_and_its_folder_is_read_again() {
 #[test]
 fn a_file_restored_after_moving_on_shows_in_its_own_folder() {
     let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     trashed(&mut core, "a.jpg", Ok(()));
     core.handle(Event::Opened(PathBuf::from("/q/z.jpg")));
     press(&mut core, Key::U);
@@ -336,7 +344,7 @@ fn a_file_restored_after_moving_on_shows_in_its_own_folder() {
 #[test]
 fn a_file_that_was_not_trashed_is_not_put_back() {
     let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     trashed(&mut core, "a.jpg", Err("Cannot trash a.jpg: no".into()));
     assert!(press(&mut core, Key::U).is_empty());
 }
@@ -344,7 +352,7 @@ fn a_file_that_was_not_trashed_is_not_put_back() {
 #[test]
 fn a_failed_restore_says_why() {
     let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     trashed(&mut core, "a.jpg", Ok(()));
     press(&mut core, Key::U);
     restored(

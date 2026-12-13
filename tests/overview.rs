@@ -130,7 +130,7 @@ const QUIT: &str = if cfg!(target_os = "macos") {
 };
 
 const GALLERY_KEYS: [&str; 17] = [
-    "Arrows", "Enter", "+/-", "C", "Shift+C", "L/R", "O", "X", "I", "N", "G", "Esc", "S", "F1",
+    "Arrows", "Enter", "+/-", "C", "Shift+C", "L/R", "O", "D", "I", "N", "G", "Esc", "S", "F1",
     "F", QUIT, "?",
 ];
 
@@ -562,7 +562,7 @@ fn trashed(core: &mut Core, path: &str) -> Vec<Command> {
 }
 
 #[test]
-fn x_trashes_the_selected_file_with_its_live_mov_and_its_tile_goes() {
+fn d_trashes_the_selected_file_with_its_live_mov_and_its_tile_goes() {
     let (mut core, scan) = opened();
     let scan = scan.unwrap();
     section(
@@ -573,7 +573,7 @@ fn x_trashes_the_selected_file_with_its_live_mov_and_its_tile_goes() {
     );
     section(&mut core, scan, "/q/r", &["/q/r/c.jpg"]);
     press(&mut core, Key::Right);
-    let commands = press(&mut core, Key::X);
+    let commands = press(&mut core, Key::D);
     assert_eq!(
         trashes(&commands),
         [
@@ -581,9 +581,9 @@ fn x_trashes_the_selected_file_with_its_live_mov_and_its_tile_goes() {
             PathBuf::from("/q/IMG_1.MOV")
         ]
     );
-    // The selection moved on; back on the tile on its way, `x` does nothing.
+    // The selection moved on; back on the tile on its way, `d` does nothing.
     press(&mut core, Key::Left);
-    assert!(trashes(&press(&mut core, Key::X)).is_empty());
+    assert!(trashes(&press(&mut core, Key::D)).is_empty());
     assert_eq!(overview(&core).unwrap().tiles.len(), 4);
 
     trashed(&mut core, "/q/IMG_1.HEIC");
@@ -605,7 +605,7 @@ fn trashing_the_last_tile_of_a_section_drops_it_and_selects_the_one_before() {
     let (mut core, _) = tree();
     press(&mut core, Key::Right);
     press(&mut core, Key::Right);
-    trashes(&press(&mut core, Key::X));
+    trashes(&press(&mut core, Key::D));
     trashed(&mut core, "/p/x/y/c.jpg");
     let open = overview(&core).unwrap();
     assert_eq!(open.sections.len(), 1);
@@ -615,7 +615,7 @@ fn trashing_the_last_tile_of_a_section_drops_it_and_selects_the_one_before() {
 #[test]
 fn a_failed_trash_keeps_the_tile_and_says_why() {
     let (mut core, _) = tree();
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     core.handle(Event::Trashed {
         path: p("a.jpg"),
         result: Err("Cannot trash a.jpg".into()),
@@ -630,7 +630,7 @@ fn a_failed_trash_keeps_the_tile_and_says_why() {
 #[test]
 fn trashing_the_shown_file_from_the_overview_steps_the_image_view_on() {
     let (mut core, _) = tree();
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     trashed(&mut core, "/p/a.jpg");
     press(&mut core, Key::G);
     assert!(matches!(&core.view().screen, Screen::Image { path, .. } if *path == p("b.jpg")));
@@ -1166,7 +1166,7 @@ fn tile_names(core: &Core) -> Vec<String> {
 #[test]
 fn u_in_the_gallery_puts_the_tile_back_in_its_section_selected() {
     let mut core = gallery_with_sections();
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     core.handle(Event::Trashed {
         path: p("b.jpg"),
         result: Ok(()),
@@ -1201,9 +1201,9 @@ fn marked(core: &Core, mark: TrashMark) -> Vec<String> {
 }
 
 #[test]
-fn x_puts_a_bin_on_the_tile_and_moves_on_until_the_file_is_in_the_trash() {
+fn d_puts_a_bin_on_the_tile_and_moves_on_until_the_file_is_in_the_trash() {
     let mut core = gallery_with_sections();
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     assert_eq!(tile_names(&core), ["a.jpg", "b.jpg", "c.jpg", "1.jpg"]);
     assert_eq!(marked(&core, TrashMark::Going), ["b.jpg"]);
     assert_eq!(overview(&core).unwrap().selected, Some(2));
@@ -1219,7 +1219,7 @@ fn x_puts_a_bin_on_the_tile_and_moves_on_until_the_file_is_in_the_trash() {
 #[test]
 fn a_trashing_the_trash_refuses_takes_the_bin_away_and_keeps_the_tile() {
     let mut core = gallery_with_sections();
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     core.handle(Event::Trashed {
         path: p("b.jpg"),
         result: Err("Cannot trash b.jpg: no".to_owned()),
@@ -1233,19 +1233,19 @@ fn a_trashing_the_trash_refuses_takes_the_bin_away_and_keeps_the_tile() {
 }
 
 #[test]
-fn x_on_the_last_tile_moves_back_to_the_one_before() {
+fn d_on_the_last_tile_moves_back_to_the_one_before() {
     let mut core = gallery_with_sections();
     press(&mut core, Key::Right);
     press(&mut core, Key::Right);
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     assert_eq!(marked(&core, TrashMark::Going), ["1.jpg"]);
     assert_eq!(overview(&core).unwrap().selected, Some(2));
 }
 
 #[test]
-fn shift_x_puts_a_bin_on_every_tile_of_the_folder_and_moves_past_them() {
+fn shift_d_puts_a_bin_on_every_tile_of_the_folder_and_moves_past_them() {
     let mut core = gallery_with_sections();
-    core.handle(shift(Key::X));
+    core.handle(shift(Key::D));
     press(&mut core, Key::Enter);
     assert_eq!(marked(&core, TrashMark::Going), ["a.jpg", "b.jpg", "c.jpg"]);
     assert_eq!(overview(&core).unwrap().selected, Some(3));
@@ -1255,7 +1255,7 @@ fn shift_x_puts_a_bin_on_every_tile_of_the_folder_and_moves_past_them() {
 fn u_while_the_file_is_on_its_way_keeps_the_tile_coming_back_until_it_is_back() {
     // On a slow drive such as pCloud the file reaches the trash only later.
     let mut core = gallery_with_sections();
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     assert!(press(&mut core, Key::U).is_empty());
     assert_eq!(marked(&core, TrashMark::ComingBack), ["b.jpg"]);
     assert_eq!(overview(&core).unwrap().selected, Some(1));
@@ -1288,7 +1288,7 @@ fn u_while_the_file_is_on_its_way_keeps_the_tile_coming_back_until_it_is_back() 
 #[test]
 fn a_file_coming_back_the_restore_fails_for_leaves_with_its_tile() {
     let mut core = gallery_with_sections();
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     press(&mut core, Key::U);
     core.handle(Event::Trashed {
         path: p("b.jpg"),
@@ -1308,7 +1308,7 @@ fn a_file_coming_back_the_restore_fails_for_leaves_with_its_tile() {
 #[test]
 fn a_file_coming_back_the_trash_refuses_stays_without_a_mark() {
     let mut core = gallery_with_sections();
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     press(&mut core, Key::U);
     core.handle(Event::Trashed {
         path: p("b.jpg"),
@@ -1327,12 +1327,12 @@ fn a_file_coming_back_the_trash_refuses_stays_without_a_mark() {
 #[test]
 fn u_waiting_for_a_trashing_the_trash_refuses_puts_nothing_back() {
     let mut core = gallery_with_sections();
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     core.handle(Event::Trashed {
         path: p("b.jpg"),
         result: Ok(()),
     });
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     assert!(press(&mut core, Key::U).is_empty());
     let commands = core.handle(Event::Trashed {
         path: p("c.jpg"),
@@ -1352,7 +1352,7 @@ fn a_restored_tile_brings_back_the_section_its_folder_lost() {
     for _ in 0..2 {
         press(&mut core, Key::Right);
     }
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     core.handle(Event::Trashed {
         path: PathBuf::from("/p/x/1.jpg"),
         result: Ok(()),
@@ -1395,9 +1395,9 @@ fn shift(key: Key) -> Event {
 }
 
 #[test]
-fn shift_x_asks_and_esc_keeps_the_files() {
+fn shift_d_asks_and_esc_keeps_the_files() {
     let mut core = gallery_with_sections();
-    assert!(core.handle(shift(Key::X)).is_empty());
+    assert!(core.handle(shift(Key::D)).is_empty());
     assert_eq!(
         core.view().trash_section,
         Some(pixpixpix::core::TrashSection {
@@ -1413,9 +1413,9 @@ fn shift_x_asks_and_esc_keeps_the_files() {
 }
 
 #[test]
-fn shift_x_trashes_only_the_folder_and_one_u_brings_it_all_back() {
+fn shift_d_trashes_only_the_folder_and_one_u_brings_it_all_back() {
     let mut core = gallery_with_sections();
-    core.handle(shift(Key::X));
+    core.handle(shift(Key::D));
     let all = vec![p("a.jpg"), p("b.jpg"), p("c.jpg")];
     assert_eq!(
         press(&mut core, Key::Enter),

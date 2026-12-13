@@ -458,7 +458,7 @@ impl Core {
             Key::Escape => self.escape_overview(),
             Key::Plus => self.resize_thumbnails(true),
             Key::Minus => self.resize_thumbnails(false),
-            Key::X => self.trash_selected(),
+            Key::D => self.trash_selected(),
             Key::C => self.copy_selected(),
             Key::U => self.undo_trash(),
             Key::L => self.turn_selected(Rotation::Left),
@@ -596,7 +596,7 @@ impl Core {
         self.resize_thumbnails(larger)
     }
 
-    /// `x`: sends the selected file to the trash, with the MOV of a Live
+    /// `d`: sends the selected file to the trash, with the MOV of a Live
     /// Photo; its tile shows a bin at once and goes once the file is there,
     /// the selection moving on right away.
     fn trash_selected(&mut self) -> Vec<Command> {
@@ -893,7 +893,7 @@ impl Core {
         commands
     }
 
-    /// `Shift`+`x`: asks whether every file of the selected tile's folder
+    /// `Shift`+`d`: asks whether every file of the selected tile's folder
     /// should go to the trash.
     pub(super) fn ask_trash_section(&mut self) {
         let Some(overview) = self.view.overview.as_ref() else {
