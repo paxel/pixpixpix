@@ -77,6 +77,9 @@ pub fn paste(source: &Path, fate: Fate, dir: &Path, clash: Clash) -> Outcome {
                 if same_file(&real, &target) {
                     return failed("it would replace itself".to_owned());
                 }
+                if !target.is_file() {
+                    return failed("what is there is not a file".to_owned());
+                }
                 if let Err(reason) = trash::move_to_trash(&target) {
                     return failed(reason);
                 }
@@ -95,7 +98,13 @@ pub fn paste(source: &Path, fate: Fate, dir: &Path, clash: Clash) -> Outcome {
             moved: fate == Fate::Move,
             replaced,
         }),
-        Err(error) => failed(error.to_string()),
+        Err(error) => {
+            if replaced {
+                // Best effort: the file that made room comes back.
+                let _ = trash::restore(std::slice::from_ref(&target));
+            }
+            failed(error.to_string())
+        }
     }
 }
 

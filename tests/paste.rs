@@ -207,6 +207,23 @@ fn replace_sends_the_file_that_is_there_to_the_trash() {
         assert!(error.contains("its old place is taken"), "{error}");
         assert_eq!(fs::read(to.join("a.jpg")).unwrap(), b"new");
         assert_eq!(fs::read(&from).unwrap(), b"other");
+        // A folder of that name is never replaced.
+        fs::create_dir(to.join("dir.jpg")).unwrap();
+        fs::write(dir.join("from/dir.jpg"), b"file").unwrap();
+        let outcome = paste::paste(&dir.join("from/dir.jpg"), Fate::Copy, &to, Clash::Replace);
+        assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+        assert!(to.join("dir.jpg").is_dir());
+        // A replace that fails after the old file went brings it back.
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.join("from/locked.jpg");
+        fs::write(&locked, b"locked").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::write(to.join("locked.jpg"), b"kept").unwrap();
+        if fs::File::open(&locked).is_err() {
+            let outcome = paste::paste(&locked, Fate::Copy, &to, Clash::Replace);
+            assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+            assert_eq!(fs::read(to.join("locked.jpg")).unwrap(), b"kept");
+        }
         return;
     }
     let dir = folders();
