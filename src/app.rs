@@ -192,6 +192,9 @@ fn read_metadata(path: &Path) -> Result<metadata::Metadata, String> {
     Ok(read)
 }
 
+/// The longest side of the thumbnails in the collection's pane.
+const COLLECTED_SIZE: u32 = 128;
+
 /// Why there is no settings file to read or write.
 const NO_CONFIG_DIR: &str = "No configuration directory found";
 
@@ -580,6 +583,21 @@ impl Worker {
                     }
                 });
             }
+            Command::DecodeCollected(path) => {
+                let path = path.clone();
+                self.run(move || {
+                    let shared = thumbnails::default_root();
+                    let own = thumbnails::archive_root();
+                    let result = thumbnails::thumbnail_of(
+                        shared.as_deref(),
+                        own.as_deref(),
+                        &path,
+                        COLLECTED_SIZE,
+                        &AtomicBool::new(false),
+                    )?;
+                    Some(Event::CollectedDecoded { path, result })
+                });
+            }
             Command::CheckCollected(paths) => {
                 let paths = paths.clone();
                 self.run(move || {
@@ -859,6 +877,7 @@ impl App {
                 | Command::ScanOverview { .. }
                 | Command::ScanSection { .. }
                 | Command::CheckCollected(_)
+                | Command::DecodeCollected(_)
                 | Command::CancelScan
                 | Command::DecodeThumbnail { .. }
                 | Command::CancelThumbnail(_)

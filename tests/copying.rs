@@ -59,6 +59,7 @@ fn c_copies_the_shown_picture_and_shift_c_the_file() {
     assert_eq!(
         core.handle(Event::Key(shift_c)),
         [
+            Command::DecodeCollected(p("a.jpg")),
             Command::CheckCollected(vec![p("a.jpg")]),
             Command::CopyFile(p("a.jpg"))
         ]

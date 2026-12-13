@@ -2806,3 +2806,42 @@ fn a_click_on_an_arrow_of_the_move_hint_moves_the_picture() {
     assert!(zoom.center_y > 0.5, "{zoom:?}");
     assert!((zoom.center_x - 0.5).abs() < 1e-4, "{zoom:?}");
 }
+
+#[test]
+fn the_collection_shows_in_a_pane_only_while_it_holds_files() {
+    let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
+    h.run();
+    assert!(h.query_by_label("Collection · 1 file").is_none());
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::C);
+    h.run();
+    h.get_by_label("Collection · 1 file");
+    assert_eq!(folder_toggled(&h, "a.jpg, to copy"), Some(Toggled::False));
+    h.key_press(egui::Key::ArrowRight);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::X);
+    h.run();
+    h.get_by_label("Collection · 2 files");
+    h.get_by_role_and_label(Role::Button, "b.jpg, to move");
+    // `v` gives it the focus, on the first file; the key line follows.
+    h.key_press(egui::Key::V);
+    h.run();
+    assert_eq!(folder_toggled(&h, "a.jpg, to copy"), Some(Toggled::True));
+    h.get_by_label("take out");
+    h.get_by_label("empty the collection");
+    // A click picks another file.
+    let rect = h
+        .get_by_role_and_label(Role::Button, "b.jpg, to move")
+        .rect();
+    assert!(rect.max.x < 800.0 && rect.max.y < 600.0, "{rect:?}");
+    click_at(&mut h, rect.center());
+    assert_eq!(h.state().core.view().collection_selected, Some(1));
+    h.key_press(egui::Key::Y);
+    h.run();
+    h.get_by_label("Collection · 1 file");
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Y);
+    h.run();
+    assert!(h.query_by_label("Collection · 1 file").is_none());
+    assert!(
+        h.query_by_role_and_label(Role::Button, "a.jpg, to copy")
+            .is_none()
+    );
+}

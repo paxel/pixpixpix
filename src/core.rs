@@ -81,6 +81,8 @@ pub enum Key {
     J,
     D,
     E,
+    V,
+    Y,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,6 +333,13 @@ pub enum Event {
     },
     /// The [`Command::ScanOverview`] with this number found every folder.
     OverviewScanned(u64),
+    /// A [`Command::DecodeCollected`] finished.
+    CollectedDecoded {
+        path: PathBuf,
+        result: Result<DecodedImage, String>,
+    },
+    /// The file with this index in the collection's pane was clicked.
+    CollectedClicked(usize),
     /// These files of a [`Command::CheckCollected`] are gone from disk.
     CollectedGone(Vec<PathBuf>),
     /// Which of the archives directly in `dir` are protected by a password,
@@ -569,6 +578,9 @@ pub enum Command {
         root: PathBuf,
         dots: bool,
     },
+    /// Make the thumbnail of a collected file for the pane; answered by an
+    /// [`Event::CollectedDecoded`].
+    DecodeCollected(PathBuf),
     /// Look which of these collected files are gone from disk; answered by
     /// an [`Event::CollectedGone`] if any is.
     CheckCollected(Vec<PathBuf>),
@@ -756,6 +768,8 @@ fn key_named(name: &str) -> Option<Key> {
         "J" => Key::J,
         "D" => Key::D,
         "E" => Key::E,
+        "V" => Key::V,
+        "Y" => Key::Y,
         _ => return None,
     })
 }
@@ -1831,8 +1845,10 @@ pub struct View {
     /// next key.
     pub note: Option<Note>,
     /// The files collected to be copied or moved together, in the order
-    /// they were collected.
+    /// they were collected; a pane shows them while there are any.
     pub collection: Vec<Collected>,
+    /// The file picked in the collection's pane while it has the focus.
+    pub collection_selected: Option<usize>,
     /// While movie mode shows the picture alone.
     pub show: Option<ShowView>,
     /// While the time to jump to in the video is asked for.
@@ -1894,6 +1910,9 @@ pub struct Core {
     /// The trashing `u` asked to put back while some of its files were not
     /// in the trash yet; it goes back once they all are.
     undo_waiting: Option<Vec<PathBuf>>,
+    /// The file last picked in the collection's pane, picked again when the
+    /// pane gets the focus back.
+    collection_picked: usize,
     /// Files `u` asked the trash to put back and that are not reported back
     /// yet.
     restoring: BTreeSet<PathBuf>,
@@ -2118,6 +2137,7 @@ impl Core {
                 metadata: None,
                 note: None,
                 collection: Vec::new(),
+                collection_selected: None,
                 show: None,
                 jump: None,
                 blend: None,
@@ -2143,6 +2163,7 @@ impl Core {
             trashing: BTreeSet::new(),
             trashed: Vec::new(),
             undo_waiting: None,
+            collection_picked: 0,
             restoring: BTreeSet::new(),
             animated: BTreeSet::new(),
             animation: None,
@@ -2280,6 +2301,14 @@ impl Core {
                     self.uncollect_trashed(&path);
                 }
                 self.trashed(&path, result)
+            }
+            Event::CollectedDecoded { path, result } => {
+                self.collected_decoded(&path, result);
+                Vec::new()
+            }
+            Event::CollectedClicked(index) => {
+                self.collected_clicked(index);
+                Vec::new()
             }
             Event::CollectedGone(gone) => {
                 self.uncollect(&gone);
@@ -2656,6 +2685,24 @@ impl Core {
         }
         if !self.covered() && self.view.overview.is_none() {
             self.publish_pane_keys();
+        }
+        // While files are collected their pane is a key away.
+        if !self.view.collection.is_empty()
+            && !self.covered()
+            && let Some(at) = self
+                .view
+                .key_line
+                .keys
+                .iter()
+                .position(|k| k.keys == "Shift+C/X")
+        {
+            self.view
+                .key_line
+                .keys
+                .insert(at.saturating_add(1), collection::PANE_KEY);
+        }
+        if self.view.collection_selected.is_some() && !self.covered() {
+            self.view.key_line.keys = collection::PANE_KEYS.to_vec();
         }
         if self.dialog.is_some() {
             self.view.key_line.keys = SAVE_DIALOG_KEYS.to_vec();
@@ -3647,6 +3694,11 @@ impl Core {
                 _ => Vec::new(),
             };
         }
+        // The whole collection goes from every screen.
+        if key.key == Key::Y && key.shift && !key.command {
+            self.empty_collection();
+            return Vec::new();
+        }
         match self.show {
             Some(ShowKind::Film) => return self.film_key(key),
             Some(ShowKind::Slides) => return self.slides_key(key),
@@ -3685,8 +3737,18 @@ impl Core {
             }
             return Vec::new();
         }
+        // The collection's pane takes every key but quit and the one for the
+        // key line while it has the focus.
+        if self.view.collection_selected.is_some() && key.key != Key::Question {
+            return match (key.key, key.command) {
+                (Key::Q, true) => self.quit(),
+                (_, true) => Vec::new(),
+                _ => self.collection_key(key),
+            };
+        }
         match (key.key, key.command) {
             (Key::Q, true) => self.quit(),
+            (Key::V, false) if !key.shift => self.focus_collection(),
             (Key::S, false) => self.open_settings(),
             (Key::F1, false) => self.open_about(),
             (Key::F, false) if key.shift => self.enter_show(),

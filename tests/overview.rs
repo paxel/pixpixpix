@@ -1013,6 +1013,7 @@ fn shift_c_copies_the_selected_file() {
     assert_eq!(
         core.handle(Event::Key(shift_c)),
         [
+            Command::DecodeCollected(p("b.jpg")),
             Command::CheckCollected(vec![p("b.jpg")]),
             Command::CopyFile(p("b.jpg"))
         ]

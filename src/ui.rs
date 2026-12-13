@@ -9,10 +9,10 @@ use std::sync::Arc;
 use egui::{Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 
 use crate::core::{
-    About, BinPreview, Cat, DefaultRow, Defaults, DirColumn, EditsView, Event, ExportView, Focus,
-    InnerImages, JUMP_FORMAT_ERROR, JumpView, Key, KeyHint, KeyPress, MetadataView, MotionKind,
-    Note, Notice, Points, Region, Screen, Thumb, Toggle, TrashMark, TrashSection, Video, VideoStep,
-    View, Zoom, unturned,
+    About, BinPreview, Cat, Collected, DefaultRow, Defaults, DirColumn, EditsView, Event,
+    ExportView, Fate, Focus, InnerImages, JUMP_FORMAT_ERROR, JumpView, Key, KeyHint, KeyPress,
+    MetadataView, MotionKind, Note, Notice, Points, Region, Screen, Thumb, Toggle, TrashMark,
+    TrashSection, Video, VideoStep, View, Zoom, unturned,
 };
 use crate::decode::DecodedImage;
 use crate::metadata::Strip;
@@ -196,6 +196,8 @@ fn map_key(key: egui::Key) -> Option<Key> {
         egui::Key::J => Key::J,
         egui::Key::D => Key::D,
         egui::Key::E => Key::E,
+        egui::Key::V => Key::V,
+        egui::Key::Y => Key::Y,
         _ => return None,
     })
 }
@@ -269,6 +271,8 @@ pub fn show(ui: &mut egui::Ui, view: &View, textures: &mut Textures) -> Vec<Even
             .frame(egui::Frame::NONE.fill(BACKGROUND).inner_margin(6.0))
             .show(ui, |ui| show_metadata(ui, metadata, &mut events));
     }
+    // What is left for the picture; the collection's pane sits in its corner.
+    let central = ui.available_rect_before_wrap();
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE.fill(BACKGROUND))
         .show(ui, |ui| {
@@ -335,6 +339,9 @@ pub fn show(ui: &mut egui::Ui, view: &View, textures: &mut Textures) -> Vec<Even
             }
             show_diode(ui, Focus::Image, view);
         });
+    if !view.collection.is_empty() {
+        show_collection(ui.ctx(), central, view, textures, &mut events);
+    }
     if let (Some(dialog), Screen::Image { path, .. }) = (&view.save_dialog, &view.screen) {
         tools::show_save_dialog(ui.ctx(), &folder::file_name(path), dialog, &mut events);
     }
@@ -514,7 +521,155 @@ fn show_note(ui: &mut egui::Ui, note: &Note, area: egui::Rect) {
 fn shown(view: &View, path: &Path) -> bool {
     let current = matches!(&view.screen, Screen::Image { path: p, .. } if p == path);
     let blending = view.blend.as_ref().is_some_and(|b| b.path == path);
-    current || blending || view.overview.is_some() || view.band.iter().any(|t| t.path == path)
+    current
+        || blending
+        || view.overview.is_some()
+        || view.band.iter().any(|t| t.path == path)
+        || view.collection.iter().any(|c| c.path == path)
+}
+
+/// The side of a thumbnail in the collection's pane.
+const COLLECTED_SIDE: f32 = 64.0;
+/// The line below a thumbnail saying what becomes of the file.
+const COLLECTED_MARK: f32 = 18.0;
+/// How many thumbnails the collection's pane shows at most.
+const COLLECTED_ACROSS: usize = 6;
+/// The space between the thumbnails and around them.
+const COLLECTED_GAP: f32 = 8.0;
+/// The line of the pane's title.
+const COLLECTED_TITLE: f32 = 22.0;
+
+/// The pane of the collection in the bottom right corner of `central`: the
+/// collected files as thumbnails, each saying whether it is to be copied or
+/// moved, the picked one framed while the pane has the focus. With more
+/// files than fit, the ones around the picked file show, or the newest
+/// while the pane has no focus. A click picks a file.
+fn show_collection(
+    ctx: &egui::Context,
+    central: egui::Rect,
+    view: &View,
+    textures: &mut Textures,
+    events: &mut Vec<Event>,
+) {
+    let count = view.collection.len();
+    let room = ((central.width() - 4.0 * COLLECTED_GAP) / (COLLECTED_SIDE + COLLECTED_GAP)).floor();
+    let across = count.min(COLLECTED_ACROSS).min(room.max(1.0) as usize);
+    let first = match view.collection_selected {
+        Some(picked) => picked
+            .saturating_sub(across / 2)
+            .min(count.saturating_sub(across)),
+        None => count.saturating_sub(across),
+    };
+    let title = match count {
+        1 => "Collection · 1 file".to_owned(),
+        count => format!("Collection · {count} files"),
+    };
+    let width = (across as f32 * (COLLECTED_SIDE + COLLECTED_GAP) + COLLECTED_GAP).max(170.0);
+    let height = COLLECTED_TITLE + COLLECTED_SIDE + COLLECTED_MARK + 2.0 * COLLECTED_GAP;
+    let pane = egui::Rect::from_min_size(
+        egui::pos2(central.max.x - 12.0 - width, central.max.y - 12.0 - height),
+        egui::vec2(width, height),
+    );
+    let focused = view.collection_selected.is_some();
+    let stroke = if focused {
+        HIGHLIGHT
+    } else {
+        HIGHLIGHT_UNFOCUSED
+    };
+    egui::Area::new(egui::Id::unique("collection"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pane.min)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(pane.size(), egui::Sense::hover());
+            ui.painter().rect(
+                rect,
+                4.0,
+                BACKGROUND,
+                egui::Stroke::new(1.0, stroke),
+                egui::StrokeKind::Inside,
+            );
+            let heading = egui::Rect::from_min_size(
+                egui::pos2(rect.min.x + COLLECTED_GAP, rect.min.y + 4.0),
+                egui::vec2(width - 2.0 * COLLECTED_GAP, COLLECTED_TITLE),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(heading), |ui| {
+                ui.label(RichText::new(title).color(TEXT).strong());
+            });
+            let files = view.collection.iter().enumerate().skip(first).take(across);
+            for (slot, (index, file)) in files.enumerate() {
+                let min = egui::pos2(
+                    rect.min.x + COLLECTED_GAP + slot as f32 * (COLLECTED_SIDE + COLLECTED_GAP),
+                    rect.min.y + COLLECTED_TITLE + COLLECTED_GAP,
+                );
+                let picked = view.collection_selected == Some(index);
+                if show_collected(ui, index, file, min, picked, textures) {
+                    events.push(Event::CollectedClicked(index));
+                }
+            }
+        });
+}
+
+/// One file of the collection's pane: its thumbnail, a placeholder while it
+/// is made or when it cannot be, and below it whether the file is copied or
+/// moved. Whether it was clicked.
+fn show_collected(
+    ui: &mut egui::Ui,
+    index: usize,
+    file: &Collected,
+    min: egui::Pos2,
+    picked: bool,
+    textures: &mut Textures,
+) -> bool {
+    let name = folder::file_name(&file.path);
+    let (mark, color) = match file.mark {
+        Fate::Copy => ("copy", DIM_TEXT),
+        Fate::Move => ("move", NOTICE_TEXT),
+    };
+    let size = egui::vec2(COLLECTED_SIDE, COLLECTED_SIDE + COLLECTED_MARK);
+    let rect = egui::Rect::from_min_size(min, size);
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("collected", index)),
+        egui::Sense::click(),
+    );
+    let area = egui::Rect::from_min_size(rect.min, egui::Vec2::splat(COLLECTED_SIDE));
+    match &file.thumbnail {
+        Some(Ok(image)) => {
+            let texture = textures.get(ui.ctx(), &file.path, image);
+            let pixels = egui::vec2(image.width as f32, image.height as f32);
+            let fitted = egui::Rect::from_center_size(area.center(), fit(pixels, area.size()));
+            egui::Image::new(&texture).paint_at(ui, fitted);
+        }
+        Some(Err(_)) if !file.video => {
+            ui.painter().rect_filled(area, 2.0, BROKEN_TILE);
+        }
+        _ => {
+            ui.painter().rect_filled(area, 2.0, PLACEHOLDER_TILE);
+        }
+    }
+    if file.video {
+        paint_play(ui.painter(), area.center(), COLLECTED_SIDE / 6.0);
+    }
+    ui.painter().text(
+        egui::pos2(area.center().x, area.max.y + COLLECTED_MARK / 2.0),
+        egui::Align2::CENTER_CENTER,
+        mark,
+        egui::FontId::proportional(12.0),
+        color,
+    );
+    if picked {
+        ui.painter().rect_stroke(
+            area,
+            2.0,
+            egui::Stroke::new(3.0, BAND_HIGHLIGHT),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let label = format!("{name}, to {mark}");
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, picked, label.clone())
+    });
+    response.clicked()
 }
 
 /// The files around the current one as small thumbs, the current one in the
