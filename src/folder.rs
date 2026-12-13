@@ -214,6 +214,10 @@ pub fn first_media(dir: &Path) -> io::Result<Option<PathBuf>> {
 /// folder that has media files and those files in natural order. Dot files
 /// and dot folders are skipped unless `dots` is set, symlinked folders are not
 /// followed and unreadable ones are passed over. False once `cancel` is set.
+///
+/// Archives are walked like folders. An archive inside an archive below
+/// `root` is not read: `found` gets it without files, to be scanned as a
+/// root of its own when it is wanted.
 pub fn scan(
     root: &Path,
     dots: bool,
@@ -225,6 +229,10 @@ pub fn scan(
         if cancel.load(atomic::Ordering::Relaxed) {
             return false;
         }
+        if dir != root && archive::is_archive(&dir) && unpack::inside(&dir) {
+            found(dir, Vec::new());
+            continue;
+        }
         if let Ok(files) = list_media(&dir, dots)
             && !files.is_empty()
         {
@@ -235,15 +243,21 @@ pub fn scan(
     true
 }
 
-/// The subfolders of `dir` that are no symlinks, in natural order; none when
-/// it cannot be read.
+/// The subfolders of `dir` that are no symlinks, the archives in it among
+/// them, in natural order; none when it cannot be read.
 fn real_subfolders(dir: &Path, dots: bool) -> Vec<PathBuf> {
+    if let Some(listed) = unpack::list_dirs(dir, dots) {
+        return listed.unwrap_or_default();
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| {
+            e.file_type()
+                .is_ok_and(|t| t.is_dir() || (t.is_file() && archive::is_archive(&e.path())))
+        })
         .map(|e| e.path())
         .filter(|p| dots || !is_dot(p))
         .collect();

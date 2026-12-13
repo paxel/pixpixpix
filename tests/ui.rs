@@ -1247,6 +1247,42 @@ fn overview_section(h: &mut Harness<'static, State>, scan: u64, dir: &str, files
 }
 
 #[test]
+fn an_unread_archive_section_says_so_and_asks_to_be_read_when_it_shows() {
+    let (mut h, scan) = overview_open();
+    let scan = scan.unwrap();
+    overview_section(&mut h, scan, "/p", &["/p/a.jpg".into()]);
+    overview_section(&mut h, scan, "/p/c.cbz", &["/p/c.cbz/1.jpg".into()]);
+    h.state_mut().commands.clear();
+    overview_section(&mut h, scan, "/p/c.cbz/in.zip", &[]);
+    h.get_by_label("c.cbz");
+    h.get_by_label("c.cbz/in.zip (archive, reading…)");
+    h.run();
+    let asked: Vec<&Command> = h
+        .state()
+        .commands
+        .iter()
+        .filter(|c| matches!(c, Command::ScanSection { .. }))
+        .collect();
+    assert_eq!(
+        asked,
+        [&Command::ScanSection {
+            scan,
+            dir: PathBuf::from("/p/c.cbz/in.zip"),
+            dots: false
+        }]
+    );
+    let dir = PathBuf::from("/p/c.cbz/in.zip");
+    h.state_mut().core.handle(Event::SectionFilled {
+        scan,
+        dir: dir.clone(),
+        found: vec![(dir.clone(), vec![dir.join("x.jpg")])],
+    });
+    h.run();
+    h.get_by_label("c.cbz/in.zip");
+    h.get_by_role_and_label(Role::Label, "x.jpg");
+}
+
+#[test]
 fn g_replaces_image_and_band_by_sections_of_named_placeholders() {
     let (mut h, scan) = overview_open();
     let scan = scan.unwrap();

@@ -627,3 +627,198 @@ fn a_video_in_an_archive_shows_its_first_frame_or_says_why_not() {
     assert!(copy.is_file());
     std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn the_scan_walks_archives_like_folders_and_leaves_nested_ones_unread() {
+    if !has_library() {
+        return;
+    }
+    let shelf = shelf();
+    let archive = shelf.path().join("Holiday 2.cbz");
+    let unpacked = unpack::unpacked_path(&unpack::temp_dir(), &archive, "inner.zip");
+    let mut found = Vec::new();
+    let finished = folder::scan(
+        shelf.path(),
+        false,
+        &AtomicBool::new(false),
+        |dir, files| {
+            let dir = dir.strip_prefix(shelf.path()).unwrap().to_path_buf();
+            found.push((dir.display().to_string(), names(&files)));
+        },
+    );
+    assert!(finished);
+    let strings = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        found,
+        [
+            (String::new(), strings(&["a.jpg"])),
+            (
+                "Holiday 2.cbz".to_owned(),
+                strings(&["1.jpg", "2.jpg", "10.png", "clip.mp4"])
+            ),
+            ("Holiday 2.cbz/chapter 2".to_owned(), strings(&["1.jpg"])),
+            (
+                "Holiday 2.cbz/chapter 2/deep".to_owned(),
+                strings(&["2.png"])
+            ),
+            // Unread: no files, and nothing unpacked.
+            ("Holiday 2.cbz/inner.zip".to_owned(), Vec::new()),
+        ]
+    );
+    assert!(!unpacked.exists());
+    // Scanned as a root of its own, it is read.
+    let mut inner = Vec::new();
+    folder::scan(
+        &archive.join("inner.zip"),
+        false,
+        &AtomicBool::new(false),
+        |dir, files| inner.push((dir, names(&files))),
+    );
+    assert_eq!(inner, [(archive.join("inner.zip"), strings(&["x.jpg"]))]);
+    std::fs::remove_dir_all(unpacked.parent().unwrap()).unwrap();
+}
+
+/// The overview of `/p`: `a.jpg`, the archive `c.cbz` with `1.jpg`, the
+/// unread archive `c.cbz/in.zip` inside it, then the folder `/p/z` with
+/// `9.jpg`. The number of the scan.
+fn overview_with_nested() -> (Core, u64) {
+    let (mut core, _) = Core::start(Ok(PathBuf::from("/p/a.jpg")));
+    decoded(&mut core, "/p/a.jpg");
+    core.handle(Event::FirstFrameShown);
+    core.handle(Event::FolderListed {
+        dir: PathBuf::from("/p"),
+        result: Ok(vec![PathBuf::from("/p/a.jpg")]),
+    });
+    let commands = press(&mut core, Key::G);
+    let scan = commands
+        .iter()
+        .find_map(|c| match c {
+            Command::ScanOverview { scan, .. } => Some(*scan),
+            _ => None,
+        })
+        .unwrap();
+    for (dir, files) in [
+        ("/p", vec!["/p/a.jpg"]),
+        ("/p/c.cbz", vec!["/p/c.cbz/1.jpg"]),
+        ("/p/c.cbz/in.zip", vec![]),
+        ("/p/z", vec!["/p/z/9.jpg"]),
+    ] {
+        core.handle(Event::OverviewSection {
+            scan,
+            dir: PathBuf::from(dir),
+            files: files.into_iter().map(PathBuf::from).collect(),
+        });
+    }
+    (core, scan)
+}
+
+/// Title, tiles, archive colour and unread of every section.
+fn sections(core: &Core) -> Vec<(String, std::ops::Range<usize>, bool, bool)> {
+    core.view()
+        .overview
+        .as_ref()
+        .unwrap()
+        .sections
+        .iter()
+        .map(|s| (s.title.clone(), s.tiles.clone(), s.archive, s.pending))
+        .collect()
+}
+
+#[test]
+fn archives_are_sections_in_scan_order_and_a_nested_one_starts_unread() {
+    let (core, _) = overview_with_nested();
+    assert_eq!(
+        sections(&core),
+        [
+            ("p".to_owned(), 0..1, false, false),
+            ("c.cbz".to_owned(), 1..2, true, false),
+            ("c.cbz/in.zip".to_owned(), 2..2, true, true),
+            ("z".to_owned(), 2..3, false, false),
+        ]
+    );
+}
+
+#[test]
+fn a_nested_archive_is_read_once_its_heading_shows_and_then_fills() {
+    let (mut core, scan) = overview_with_nested();
+    // The last tile is selected and its thumbnail there.
+    press(&mut core, Key::Down);
+    press(&mut core, Key::Down);
+    let overview = core.view().overview.clone().unwrap();
+    assert_eq!(overview.selected, Some(2), "the unread section is passed");
+    core.handle(Event::OverviewVisible(0..3));
+    core.handle(Event::ThumbnailDecoded {
+        path: PathBuf::from("/p/z/9.jpg"),
+        size: core.view().settings.thumbnail_size,
+        result: Ok(image()),
+    });
+    let dir = PathBuf::from("/p/c.cbz/in.zip");
+    let commands = core.handle(Event::SectionShown(dir.clone()));
+    assert_eq!(
+        commands,
+        [Command::ScanSection {
+            scan,
+            dir: dir.clone(),
+            dots: false
+        }]
+    );
+    // Shown again while it is read: asked for once.
+    assert!(core.handle(Event::SectionShown(dir.clone())).is_empty());
+    core.handle(Event::SectionFilled {
+        scan,
+        dir: dir.clone(),
+        found: vec![
+            (dir.clone(), vec![dir.join("x.jpg"), dir.join("y.jpg")]),
+            (dir.join("sub"), vec![dir.join("sub/z.jpg")]),
+            (dir.join("deeper.cbz"), Vec::new()),
+        ],
+    });
+    assert_eq!(
+        sections(&core),
+        [
+            ("p".to_owned(), 0..1, false, false),
+            ("c.cbz".to_owned(), 1..2, true, false),
+            ("c.cbz/in.zip".to_owned(), 2..4, true, false),
+            ("c.cbz/in.zip/sub".to_owned(), 4..5, true, false),
+            ("c.cbz/in.zip/deeper.cbz".to_owned(), 5..5, true, true),
+            ("z".to_owned(), 5..6, false, false),
+        ]
+    );
+    // The selection and the thumbnail stay with their file.
+    let overview = core.view().overview.clone().unwrap();
+    assert_eq!(overview.selected, Some(5));
+    let tile = &overview.tiles[5];
+    assert_eq!(tile.path, Path::new("/p/z/9.jpg"));
+    assert!(tile.thumbnail.is_some());
+    assert_eq!(overview.tiles[2].path, dir.join("x.jpg"));
+    // Its tiles are read-only like the archive's.
+    press(&mut core, Key::Up);
+    assert!(press(&mut core, Key::D).is_empty());
+    assert!(refused(&core));
+}
+
+#[test]
+fn a_nested_archive_with_nothing_to_show_goes_and_a_late_answer_is_ignored() {
+    let (mut core, scan) = overview_with_nested();
+    let dir = PathBuf::from("/p/c.cbz/in.zip");
+    core.handle(Event::SectionShown(dir.clone()));
+    core.handle(Event::SectionFilled {
+        scan: scan + 1,
+        dir: dir.clone(),
+        found: vec![(dir.clone(), vec![dir.join("x.jpg")])],
+    });
+    assert_eq!(sections(&core).len(), 4);
+    core.handle(Event::SectionFilled {
+        scan,
+        dir,
+        found: Vec::new(),
+    });
+    assert_eq!(
+        sections(&core),
+        [
+            ("p".to_owned(), 0..1, false, false),
+            ("c.cbz".to_owned(), 1..2, true, false),
+            ("z".to_owned(), 2..3, false, false),
+        ]
+    );
+}

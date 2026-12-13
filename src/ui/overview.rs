@@ -4,8 +4,8 @@
 use egui::{Color32, Rect, RichText};
 
 use super::{
-    BAND_HIGHLIGHT, BROKEN_TILE, ERROR_TEXT, TEXT, Textures, fit, paint_bin, paint_motion_badge,
-    paint_play, show_status,
+    ARCHIVE_TEXT, BAND_HIGHLIGHT, BROKEN_TILE, ERROR_TEXT, TEXT, Textures, fit, paint_bin,
+    paint_motion_badge, paint_play, show_status,
 };
 use crate::core::{Event, MotionKind, Overview, Reveal, Section, Tile, TrashMark};
 use crate::folder;
@@ -158,13 +158,17 @@ pub(super) fn show_overview(
                     egui::pos2(origin.x, origin.y + top),
                     egui::vec2(width, HEADER_HEIGHT),
                 );
+                // An archive's sections show in the archive colour; one that
+                // is not read yet says so and is read now that it shows.
+                let color = if section.archive { ARCHIVE_TEXT } else { TEXT };
+                let title = if section.pending {
+                    events.push(Event::SectionShown(section.dir.clone()));
+                    format!("{} (archive, reading…)", section.title)
+                } else {
+                    section.title.clone()
+                };
                 ui.scope_builder(egui::UiBuilder::new().max_rect(header), |ui| {
-                    ui.label(
-                        RichText::new(&section.title)
-                            .color(TEXT)
-                            .strong()
-                            .size(15.0),
-                    );
+                    ui.label(RichText::new(title).color(color).strong().size(15.0));
                 });
                 let rows_top = top + HEADER_HEIGHT;
                 let first_row =

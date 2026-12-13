@@ -329,6 +329,16 @@ pub enum Event {
     },
     /// The [`Command::ScanOverview`] with this number found every folder.
     OverviewScanned(u64),
+    /// The overview shows the heading of this section, an archive inside an
+    /// archive that is not read yet.
+    SectionShown(PathBuf),
+    /// A [`Command::ScanSection`] finished: the folders with media files in
+    /// the archive `dir`, as [`Event::OverviewSection`] tells them.
+    SectionFilled {
+        scan: u64,
+        dir: PathBuf,
+        found: Vec<(PathBuf, Vec<PathBuf>)>,
+    },
     /// The overview shows these tiles of [`Overview::tiles`].
     OverviewVisible(Range<usize>),
     /// A [`Command::DecodeThumbnail`] for this size finished.
@@ -547,6 +557,14 @@ pub enum Command {
     ScanOverview {
         scan: u64,
         root: PathBuf,
+        dots: bool,
+    },
+    /// Scan the archive inside an archive `dir` like [`Command::ScanOverview`]
+    /// scans its root, for the scan numbered `scan`; answered by one
+    /// [`Event::SectionFilled`].
+    ScanSection {
+        scan: u64,
+        dir: PathBuf,
         dots: bool,
     },
     /// The running scan is no longer needed; it reports nothing more.
@@ -2379,6 +2397,8 @@ impl Core {
                 Vec::new()
             }
             Event::OverviewSection { scan, dir, files } => self.overview_section(scan, &dir, files),
+            Event::SectionShown(dir) => self.section_shown(dir),
+            Event::SectionFilled { scan, dir, found } => self.section_filled(scan, &dir, found),
             Event::OverviewScanned(scan) => {
                 self.overview_scanned(scan);
                 Vec::new()

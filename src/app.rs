@@ -566,6 +566,17 @@ impl Worker {
                     }
                 });
             }
+            Command::ScanSection { scan, dir, dots } => {
+                let (scan, dir, dots) = (*scan, dir.clone(), *dots);
+                // Unpacking the archive takes its time.
+                self.run(move || {
+                    let mut found = Vec::new();
+                    folder::scan(&dir, dots, &AtomicBool::new(false), |dir, files| {
+                        found.push((dir, files));
+                    });
+                    Some(Event::SectionFilled { scan, dir, found })
+                });
+            }
             Command::CancelScan => {
                 if let Some(cancel) = self.scan.take() {
                     cancel.store(true, Ordering::Relaxed);
@@ -817,6 +828,7 @@ impl App {
                 | Command::StopVideo
                 | Command::FindMotion(_)
                 | Command::ScanOverview { .. }
+                | Command::ScanSection { .. }
                 | Command::CancelScan
                 | Command::DecodeThumbnail { .. }
                 | Command::CancelThumbnail(_)

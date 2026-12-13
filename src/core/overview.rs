@@ -11,7 +11,7 @@ use super::{BinItem, BinPreview, Command, Core, Focus, Key, MotionKind, Notice, 
 use crate::decode::DecodedImage;
 use crate::rotate::Rotation;
 use crate::settings;
-use crate::{folder, unpack};
+use crate::{archive, folder, unpack};
 
 /// How many thumbnails are decoded at once.
 const PARALLEL_THUMBNAILS: usize = 4;
@@ -58,6 +58,11 @@ pub struct Section {
     pub title: String,
     /// Its files in [`Overview::tiles`].
     pub tiles: Range<usize>,
+    /// The folder is an archive or lies inside one.
+    pub archive: bool,
+    /// An archive inside an archive that is not read yet: it has no tiles
+    /// until its heading is on screen.
+    pub pending: bool,
 }
 
 /// A tile's file between its place and the trash, drawn with a bin.
@@ -110,6 +115,8 @@ pub(super) struct Gallery {
     select: Option<PathBuf>,
     /// The bin view's files, by their file in the trash.
     bin: BTreeMap<PathBuf, BinItem>,
+    /// The archives inside archives being read for their sections.
+    filling: BTreeSet<PathBuf>,
 }
 
 impl Core {
@@ -270,10 +277,20 @@ impl Core {
         let Some(overview) = self.overview_mut() else {
             return Vec::new();
         };
+        let start = overview.tiles.len();
         if files.is_empty() {
+            // An archive inside an archive: read once its heading shows.
+            if archive::is_archive(dir) && unpack::inside(dir) {
+                overview.sections.push(Section {
+                    dir: dir.to_path_buf(),
+                    title: title(&overview.root, dir),
+                    tiles: start..start,
+                    archive: true,
+                    pending: true,
+                });
+            }
             return Vec::new();
         }
-        let start = overview.tiles.len();
         overview.tiles.extend(files.into_iter().map(|path| Tile {
             video: folder::is_video(&path),
             motion: live.contains_key(&path).then_some(MotionKind::LivePhoto),
@@ -285,6 +302,8 @@ impl Core {
             dir: dir.to_path_buf(),
             title: title(&overview.root, dir),
             tiles: start..overview.tiles.len(),
+            archive: unpack::is_archived(dir),
+            pending: false,
         });
         let wanted = want.as_ref().and_then(|want| {
             overview
@@ -304,6 +323,112 @@ impl Core {
             self.gallery.select = None;
         }
         self.gallery.live.extend(live);
+        self.overview_refresh()
+    }
+
+    /// The heading of the unread archive `dir` is on screen: it is read,
+    /// once.
+    pub(super) fn section_shown(&mut self, dir: PathBuf) -> Vec<Command> {
+        let pending = self
+            .view
+            .overview
+            .as_ref()
+            .is_some_and(|o| o.sections.iter().any(|s| s.pending && s.dir == dir));
+        if !pending || !self.gallery.filling.insert(dir.clone()) {
+            return Vec::new();
+        }
+        vec![Command::ScanSection {
+            scan: self.gallery.scan,
+            dir,
+            dots: self.dots,
+        }]
+    }
+
+    /// The archive inside an archive `dir` was read: its unread section
+    /// makes way for the sections of its folders, the tiles after them
+    /// moving on. One that holds nothing to show goes.
+    pub(super) fn section_filled(
+        &mut self,
+        scan: u64,
+        dir: &Path,
+        found: Vec<(PathBuf, Vec<PathBuf>)>,
+    ) -> Vec<Command> {
+        if scan != self.gallery.scan {
+            return Vec::new();
+        }
+        self.gallery.filling.remove(dir);
+        let Self { view, gallery, .. } = self;
+        let Some(overview) = view.overview.as_mut().or(gallery.kept.as_mut()) else {
+            return Vec::new();
+        };
+        let Some(at) = overview
+            .sections
+            .iter()
+            .position(|s| s.pending && s.dir == dir)
+        else {
+            return Vec::new();
+        };
+        let start = overview
+            .sections
+            .get(at)
+            .map_or(overview.tiles.len(), |s| s.tiles.start);
+        let mut tiles = Vec::new();
+        let mut sections = Vec::new();
+        for (dir, files) in found {
+            // Only an archive further in comes without files.
+            let pending = files.is_empty();
+            let live = folder::live_photos(&files);
+            let first = start.saturating_add(tiles.len());
+            tiles.extend(
+                folder::without_live_videos(files)
+                    .into_iter()
+                    .map(|path| Tile {
+                        video: folder::is_video(&path),
+                        motion: live.contains_key(&path).then_some(MotionKind::LivePhoto),
+                        path,
+                        thumbnail: None,
+                        trash: None,
+                    }),
+            );
+            gallery.live.extend(live);
+            sections.push(Section {
+                title: title(&overview.root, &dir),
+                dir,
+                tiles: first..start.saturating_add(tiles.len()),
+                archive: true,
+                pending,
+            });
+        }
+        let added = tiles.len();
+        let later = |i: usize| {
+            if i >= start {
+                i.saturating_add(added)
+            } else {
+                i
+            }
+        };
+        for section in overview.sections.iter_mut().skip(at.saturating_add(1)) {
+            section.tiles = later(section.tiles.start)..later(section.tiles.end);
+        }
+        overview.sections.splice(at..=at, sections);
+        overview.tiles.splice(start..start, tiles);
+        overview.selected = match overview.selected {
+            Some(selected) => Some(later(selected)),
+            None if added > 0 => Some(start),
+            None => None,
+        };
+        // Until the UI tells anew: what was on screen stays so, the thumbnails
+        // after the new tiles are kept.
+        let end = overview.visible.end;
+        overview.visible = later(overview.visible.start)..if end > start {
+            end.saturating_add(added)
+        } else {
+            end
+        };
+        gallery.loaded = gallery.loaded.iter().map(|i| later(*i)).collect();
+        for index in gallery.decoding.values_mut() {
+            *index = later(*index);
+        }
         self.overview_refresh()
     }
 
@@ -802,6 +927,8 @@ impl Core {
                     dir: PathBuf::from(&day),
                     title: day,
                     tiles: index..index.saturating_add(1),
+                    archive: false,
+                    pending: false,
                 }),
             }
             overview.tiles.push(Tile {
@@ -1067,6 +1194,8 @@ impl Core {
                         title: title(&overview.root, &dir),
                         dir: dir.clone(),
                         tiles: index..index,
+                        archive: false,
+                        pending: false,
                     },
                 );
                 if let Some(section) = overview.sections.get_mut(at) {
@@ -1080,7 +1209,12 @@ impl Core {
         // is not one of its.
         let later_end = |i: usize| if i > index { i.saturating_add(1) } else { i };
         for section in overview.sections.iter_mut().filter(|s| s.dir != dir) {
-            section.tiles = later(section.tiles.start)..later_end(section.tiles.end);
+            // An unread archive has no tiles and moves on as a whole.
+            section.tiles = if section.pending {
+                later(section.tiles.start)..later(section.tiles.end)
+            } else {
+                later(section.tiles.start)..later_end(section.tiles.end)
+            };
         }
         overview.tiles.insert(
             index,
@@ -1122,7 +1256,9 @@ impl Core {
         for section in &mut overview.sections {
             section.tiles = earlier(section.tiles.start)..earlier(section.tiles.end);
         }
-        overview.sections.retain(|s| !s.tiles.is_empty());
+        overview
+            .sections
+            .retain(|s| s.pending || !s.tiles.is_empty());
         let last = overview.tiles.len().checked_sub(1);
         overview.selected = overview
             .selected
@@ -1228,7 +1364,12 @@ fn row_below(sections: &[Section], columns: usize, index: usize) -> Option<usize
         let below = offset.checked_add(columns)?.min(len.checked_sub(1)?);
         return tiles.start.checked_add(below);
     }
-    let next = &sections.get(section.checked_add(1)?)?.tiles;
+    // An unread archive has no tiles to go to.
+    let next = &sections
+        .get(section.checked_add(1)?..)?
+        .iter()
+        .find(|s| !s.tiles.is_empty())?
+        .tiles;
     next.start
         .checked_add(column.min(next.len().checked_sub(1)?))
 }
@@ -1242,7 +1383,12 @@ fn row_above(sections: &[Section], columns: usize, index: usize) -> Option<usize
     if offset >= columns {
         return index.checked_sub(columns);
     }
-    let previous = &sections.get(section.checked_sub(1)?)?.tiles;
+    let previous = &sections
+        .get(..section)?
+        .iter()
+        .rev()
+        .find(|s| !s.tiles.is_empty())?
+        .tiles;
     let last = previous.len().checked_sub(1)?;
     let last_row = last.checked_sub(last.checked_rem(columns)?)?;
     previous
