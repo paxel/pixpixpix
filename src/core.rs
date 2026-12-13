@@ -491,9 +491,12 @@ pub enum Command {
     /// Put the files back from the trash where they were, answered by
     /// [`Event::Restored`].
     Restore(Vec<PathBuf>),
-    /// Put the file itself on the clipboard, for file managers; answered by
-    /// [`Event::Copied`].
-    CopyFile(PathBuf),
+    /// Put the files themselves on the clipboard, for file managers, which
+    /// move them when `cut`; answered by [`Event::Copied`].
+    CopyFiles {
+        paths: Vec<PathBuf>,
+        cut: bool,
+    },
     /// Put the pixels, with `shapes` drawn into them and turned by
     /// `rotation`, on the clipboard, answered by [`Event::Copied`].
     Copy {
@@ -2350,10 +2353,15 @@ impl Core {
             }
             Event::RotationWritten { path, result } => self.rotation_written(path, result),
             Event::Trashed { path, result } => {
+                let collected = self.view.collection.len();
                 if result.is_ok() {
                     self.uncollect_trashed(&path);
                 }
-                self.trashed(&path, result)
+                let mut commands = self.trashed(&path, result);
+                if self.view.collection.len() != collected {
+                    commands.extend(self.offer_collection());
+                }
+                commands
             }
             Event::Pasted { dir, outcomes } => self.pasted(&dir, outcomes),
             Event::PasteClash(choice) => self.answer_clash(choice),
@@ -2368,7 +2376,7 @@ impl Core {
             }
             Event::CollectedGone(gone) => {
                 self.uncollect(&gone);
-                Vec::new()
+                self.offer_collection()
             }
             Event::Restored { paths, result } => self.restored(paths, result),
             Event::BinListed(result) => self.bin_listed(result),
@@ -3852,9 +3860,7 @@ impl Core {
             }
             (Key::C, false) if key.shift && self.view.overview.is_some() => {
                 if self.view.focus == Focus::Image {
-                    let mut commands = self.collect(Fate::Copy);
-                    commands.extend(self.copy_file());
-                    commands
+                    self.collect(Fate::Copy)
                 } else {
                     Vec::new()
                 }
@@ -3924,9 +3930,7 @@ impl Core {
             (_, true) => Vec::new(),
             (Key::Period, false) if key.shift && self.view.focus == Focus::Dirs => self.keep_dots(),
             (Key::C, false) if key.shift && self.view.focus == Focus::Image => {
-                let mut commands = self.collect(Fate::Copy);
-                commands.extend(self.copy_file());
-                commands
+                self.collect(Fate::Copy)
             }
             (Key::X, false) if key.shift && self.view.focus == Focus::Image => {
                 self.collect(Fate::Move)
@@ -4508,22 +4512,6 @@ impl Core {
         self.view.key_line.notice = None;
         self.view.copy_error = None;
         vec![command]
-    }
-
-    /// `Shift`+`c`: the file shown, or selected in the overview, goes on the
-    /// clipboard as a file, unedited.
-    pub(super) fn copy_file(&mut self) -> Vec<Command> {
-        let path = if self.view.overview.is_some() {
-            self.selected_path()
-        } else {
-            self.current.clone()
-        };
-        let Some(path) = path else {
-            return Vec::new();
-        };
-        self.view.key_line.notice = None;
-        self.view.copy_error = None;
-        vec![Command::CopyFile(path)]
     }
 
     /// A trashed file is gone from the folder and the overview for good. A

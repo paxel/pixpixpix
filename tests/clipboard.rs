@@ -2,7 +2,7 @@
 //! references. Owning the system clipboard needs a display and is not tested
 //! here.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pixpixpix::clipboard::{self, Content};
@@ -77,11 +77,35 @@ fn file_content_holds_only_the_file() {
         uri_list,
         gnome_files,
         text,
+        cut,
     } = clipboard::file_content(Path::new("/p/cat.jpg")).unwrap();
+    assert!(!cut);
     assert!(png.is_empty());
     assert_eq!(uri_list, "file:///p/cat.jpg\r\n");
     assert_eq!(gnome_files, "copy\nfile:///p/cat.jpg");
     assert_eq!(text, "");
+}
+
+#[test]
+fn files_content_holds_every_file_and_says_cut_or_copy() {
+    let paths = [PathBuf::from("/p/cat.jpg"), PathBuf::from("/q/a b.mp4")];
+    let copied = clipboard::files_content(&paths, false).unwrap();
+    assert_eq!(
+        copied.uri_list,
+        "file:///p/cat.jpg\r\nfile:///q/a%20b.mp4\r\n"
+    );
+    assert_eq!(
+        copied.gnome_files,
+        "copy\nfile:///p/cat.jpg\nfile:///q/a%20b.mp4"
+    );
+    assert!(!copied.cut && copied.png.is_empty() && copied.text.is_empty());
+    let cut = clipboard::files_content(&paths, true).unwrap();
+    assert_eq!(
+        cut.gnome_files,
+        "cut\nfile:///p/cat.jpg\nfile:///q/a%20b.mp4"
+    );
+    assert_eq!(cut.uri_list, copied.uri_list);
+    assert!(cut.cut);
 }
 
 #[test]

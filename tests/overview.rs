@@ -1015,7 +1015,10 @@ fn shift_c_copies_the_selected_file() {
         [
             Command::DecodeCollected(p("b.jpg")),
             Command::CheckCollected(vec![p("b.jpg")]),
-            Command::CopyFile(p("b.jpg"))
+            Command::CopyFiles {
+                paths: vec![p("b.jpg")],
+                cut: false,
+            }
         ]
     );
 }

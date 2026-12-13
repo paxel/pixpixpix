@@ -167,8 +167,8 @@ const THUMBNAIL_THREADS: usize = 4;
 enum CopyJob {
     /// One `c`: the pixels as shown.
     Shown(DecodedImage, Rotation, Vec<Shape>),
-    /// One `Shift`+`c`: the file.
-    File(PathBuf),
+    /// The collected files, to be moved by the paste or copied.
+    Files(Vec<PathBuf>, bool),
     /// The pixels of an export, without a file.
     Export(DecodedImage, Rotation, Vec<Shape>, Region, Export),
     /// Only these pixels, without a file.
@@ -446,8 +446,9 @@ impl Worker {
                     )));
                 }
             }
-            Command::CopyFile(path) => {
-                if self.copier().send(CopyJob::File(path.clone())).is_err() {
+            Command::CopyFiles { paths, cut } => {
+                let job = CopyJob::Files(paths.clone(), *cut);
+                if self.copier().send(job).is_err() {
                     // The app may already be gone; nothing to report to then.
                     let _ = self.events.send(Event::Copied(Err(
                         "Cannot copy: the clipboard stopped".to_owned(),
@@ -739,9 +740,11 @@ impl Worker {
                         }
                         // Of a file inside an archive, the copy in the
                         // temporary folder.
-                        CopyJob::File(path) => {
-                            unpack::real(&path).and_then(|path| clipboard.copy_file(&path))
-                        }
+                        CopyJob::Files(paths, cut) => paths
+                            .iter()
+                            .map(|path| unpack::real(path))
+                            .collect::<Result<Vec<PathBuf>, String>>()
+                            .and_then(|paths| clipboard.copy_files(&paths, cut)),
                         CopyJob::Export(image, rotation, shapes, area, export) => {
                             annotate::exported(&image, rotation, &shapes, area, &export)
                                 .and_then(|image| clipboard.copy_pixels(&image))
@@ -883,7 +886,7 @@ impl App {
                 | Command::Export { .. }
                 | Command::CopyExport { .. }
                 | Command::CopyReport { .. }
-                | Command::CopyFile(_)
+                | Command::CopyFiles { .. }
                 | Command::CopyText(_)
                 | Command::ProbeLibraries
                 | Command::ReadDefaults { .. }

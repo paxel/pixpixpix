@@ -180,7 +180,24 @@ impl Core {
         let count = self.view.collection.len();
         self.tell(format!("{did} · {count} collected"), false);
         commands.extend(self.check_collection());
+        commands.extend(self.offer_collection());
         commands
+    }
+
+    /// The collected files go on the system clipboard, for a file manager
+    /// to paste: as files to move when every one is marked so, else to
+    /// copy. An empty collection leaves the clipboard as it is.
+    pub(super) fn offer_collection(&mut self) -> Vec<Command> {
+        let files = &self.view.collection;
+        if files.is_empty() {
+            return Vec::new();
+        }
+        let command = Command::CopyFiles {
+            paths: files.iter().map(|file| file.path.clone()).collect(),
+            cut: files.iter().all(|file| file.mark == Fate::Move),
+        };
+        self.view.copy_error = None;
+        vec![command]
     }
 
     /// The thumbnail of a collected file arrived.
@@ -220,6 +237,7 @@ impl Core {
                     false,
                 );
                 self.pick_collected(selected.min(count.saturating_sub(1)));
+                return self.offer_collection();
             }
             Key::V if key.shift => return self.paste_here(),
             Key::V | Key::Escape => self.view.collection_selected = None,
@@ -350,7 +368,11 @@ impl Core {
             }
         }
         self.uncollect(&out);
-        self.next_clash()
+        let mut commands = self.next_clash();
+        if !out.is_empty() {
+            commands.extend(self.offer_collection());
+        }
+        commands
     }
 
     /// Asks about the next file whose name is taken, or ends the paste.

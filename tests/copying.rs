@@ -61,7 +61,10 @@ fn c_copies_the_shown_picture_and_shift_c_the_file() {
         [
             Command::DecodeCollected(p("a.jpg")),
             Command::CheckCollected(vec![p("a.jpg")]),
-            Command::CopyFile(p("a.jpg"))
+            Command::CopyFiles {
+                paths: vec![p("a.jpg")],
+                cut: false,
+            }
         ]
     );
 }

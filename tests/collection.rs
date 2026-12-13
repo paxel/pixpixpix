@@ -800,3 +800,78 @@ fn quitting_waits_for_a_paste_being_taken_back() {
     let commands = core.handle(Event::PasteUndone(vec![(landed("a.jpg", false), Ok(()))]));
     assert!(commands.contains(&Command::Quit));
 }
+
+/// The files a command offers on the system clipboard, and whether cut.
+fn offered(commands: &[Command]) -> Option<(Vec<PathBuf>, bool)> {
+    commands.iter().find_map(|command| match command {
+        Command::CopyFiles { paths, cut } => Some((paths.clone(), *cut)),
+        _ => None,
+    })
+}
+
+#[test]
+fn the_system_clipboard_holds_the_collection_cut_only_when_all_move() {
+    let mut core = browsing();
+    let commands = shift(&mut core, Key::X);
+    assert_eq!(offered(&commands), Some((vec![p("a.jpg")], true)));
+    press(&mut core, Key::Right);
+    let commands = shift(&mut core, Key::C);
+    assert_eq!(
+        offered(&commands),
+        Some((vec![p("a.jpg"), p("b.jpg")], false))
+    );
+    // Switching the mark: all move again.
+    let commands = shift(&mut core, Key::X);
+    assert_eq!(
+        offered(&commands),
+        Some((vec![p("a.jpg"), p("b.jpg")], true))
+    );
+    // Taking a file out in the pane offers the rest.
+    press(&mut core, Key::V);
+    let commands = press(&mut core, Key::Y);
+    assert_eq!(offered(&commands), Some((vec![p("b.jpg")], true)));
+    // The last one out: the clipboard is left as it is.
+    let commands = press(&mut core, Key::Y);
+    assert_eq!(offered(&commands), None);
+}
+
+#[test]
+fn emptying_the_collection_leaves_the_system_clipboard() {
+    let mut core = three_collected();
+    assert_eq!(offered(&shift(&mut core, Key::Y)), None);
+    // So does taking the only file out with its own key.
+    let mut core = browsing();
+    shift(&mut core, Key::C);
+    assert_eq!(offered(&shift(&mut core, Key::C)), None);
+}
+
+#[test]
+fn a_file_that_leaves_the_collection_leaves_the_system_clipboard_too() {
+    let mut core = three_collected();
+    let commands = core.handle(Event::CollectedGone(vec![p("a.jpg"), p("c.mp4")]));
+    assert_eq!(offered(&commands), Some((vec![p("b.jpg")], true)));
+    // After a paste the files that did not arrive are offered.
+    let mut core = elsewhere();
+    shift(&mut core, Key::V);
+    let mut outcomes = all_landed(&three());
+    outcomes[0].1 = Outcome::Failed("no".to_owned());
+    let commands = pasted(&mut core, outcomes);
+    assert_eq!(offered(&commands), Some((vec![p("a.jpg")], false)));
+    // A paste of everything leaves the clipboard.
+    let mut core = elsewhere();
+    shift(&mut core, Key::V);
+    assert_eq!(offered(&pasted(&mut core, all_landed(&three()))), None);
+}
+
+#[test]
+fn a_failed_copy_to_the_clipboard_shows_and_the_next_one_clears_it() {
+    let mut core = browsing();
+    shift(&mut core, Key::C);
+    core.handle(Event::Copied(Err(
+        "Cannot copy the collected files: no display".to_owned(),
+    )));
+    assert!(core.view().copy_error.is_some());
+    press(&mut core, Key::Right);
+    shift(&mut core, Key::C);
+    assert_eq!(core.view().copy_error, None);
+}

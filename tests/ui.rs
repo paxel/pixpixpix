@@ -949,7 +949,10 @@ fn c_reaches_the_core_and_the_outcome_shows_in_the_key_line() {
     h.run();
     assert_eq!(
         h.state().commands.last(),
-        Some(&Command::CopyFile(PathBuf::from("/p/a.jpg")))
+        Some(&Command::CopyFiles {
+            paths: vec![PathBuf::from("/p/a.jpg")],
+            cut: false,
+        })
     );
     h.state_mut().core.handle(Event::Copied(Ok(())));
     h.run();
@@ -2389,7 +2392,10 @@ fn collecting_has_a_hint_with_a_clickable_key_for_each_mark() {
     click_at(&mut h, egui::pos2(rect.min.x + 3.0, rect.center().y));
     assert_eq!(
         h.state().commands.last(),
-        Some(&Command::CopyFile(PathBuf::from("/p/a.jpg")))
+        Some(&Command::CopyFiles {
+            paths: vec![PathBuf::from("/p/a.jpg")],
+            cut: false,
+        })
     );
     assert_eq!(h.state().core.view().collection.len(), 1);
     // The note about it moved the key line.
