@@ -392,3 +392,77 @@ fn the_overview_refuses_trash_and_turns_on_a_tile_inside_an_archive() {
     assert_eq!(core.view().trash_section, None);
     assert_eq!(core.view().overview.as_ref().unwrap().tiles.len(), 2);
 }
+
+#[test]
+fn folders_inside_an_archive_are_subfolders_in_natural_order() {
+    if !has_library() {
+        return;
+    }
+    let shelf = shelf();
+    let archive = shelf.path().join("Holiday 2.cbz");
+    // The nested archive counts as a folder, as on disk.
+    let dirs = folder::list_dirs(&archive, false).unwrap();
+    assert_eq!(names(&dirs), ["chapter 2", "inner.zip"]);
+    let chapter = archive.join("chapter 2");
+    assert_eq!(
+        names(&folder::list_media(&chapter, false).unwrap()),
+        ["1.jpg"]
+    );
+    // A folder the archive has no entry of its own for.
+    let dirs = folder::list_dirs(&chapter, false).unwrap();
+    assert_eq!(dirs, [chapter.join("deep")]);
+    let deep = chapter.join("deep");
+    assert_eq!(names(&folder::list_media(&deep, false).unwrap()), ["2.png"]);
+    assert!(folder::list_dirs(&deep, false).unwrap().is_empty());
+    let image = decode::decode_file(&deep.join("2.png"), &AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    let plain = decode::decode_file(&fixture("sample.png"), &AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    assert_eq!(image, plain);
+}
+
+fn lists_folder(commands: &[Command], dir: &str) -> bool {
+    commands.contains(&Command::ListFolder(PathBuf::from(dir)))
+}
+
+#[test]
+fn inner_folders_are_entered_and_left_like_folders_on_disk() {
+    let mut core = in_archive();
+    press(&mut core, Key::N);
+    core.handle(Event::DirsListed {
+        dir: PathBuf::from("/p"),
+        result: Ok(vec![PathBuf::from("/p/b"), PathBuf::from("/p/c.cbz")]),
+    });
+    core.handle(Event::DirsListed {
+        dir: PathBuf::from("/p/c.cbz"),
+        result: Ok(vec![
+            PathBuf::from("/p/c.cbz/chapter 2"),
+            PathBuf::from("/p/c.cbz/chapter 10"),
+        ]),
+    });
+    let column = core.view().dir_column.clone().unwrap();
+    assert_eq!(column.dir, Path::new("/p"));
+    assert_eq!(column.highlight, Some(1));
+    // Into the first inner folder.
+    let commands = press(&mut core, Key::Right);
+    assert!(
+        lists_folder(&commands, "/p/c.cbz/chapter 2"),
+        "{commands:?}"
+    );
+    let column = core.view().dir_column.clone().unwrap();
+    assert_eq!(column.dir, Path::new("/p/c.cbz"));
+    assert_eq!(
+        column.dirs,
+        [
+            PathBuf::from("/p/c.cbz/chapter 2"),
+            PathBuf::from("/p/c.cbz/chapter 10")
+        ]
+    );
+    // Back out to the archive, then to the folder it lies in.
+    let commands = press(&mut core, Key::Left);
+    assert!(lists_folder(&commands, "/p/c.cbz"), "{commands:?}");
+    let commands = press(&mut core, Key::Left);
+    assert!(lists_folder(&commands, "/p"), "{commands:?}");
+}
