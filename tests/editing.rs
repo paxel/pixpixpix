@@ -447,7 +447,7 @@ fn every_way_out_of_the_image_asks_first() {
     let keys = [
         Key::Left,
         Key::Right,
-        Key::X,
+        Key::D,
         Key::G,
         Key::N,
         Key::B,

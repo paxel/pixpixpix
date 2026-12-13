@@ -2,6 +2,10 @@
 //! overview reads thumbnails other programs made and writes its own, so a
 //! second visit decodes nothing. macOS has no shared cache; there an own
 //! directory with the same layout is used.
+//!
+//! Pictures inside archives are no files other programs could thumbnail:
+//! their thumbnails go into a cache of pixpixpix's own, with the same
+//! layout, checked against the archive instead of the picture.
 
 use std::fs::{DirBuilder, File};
 use std::io::{BufReader, Write};
@@ -14,6 +18,7 @@ use std::time::UNIX_EPOCH;
 use image::DynamicImage;
 
 use crate::decode::{self, DecodedImage};
+use crate::unpack;
 
 /// The size dirs of the standard with the longest side their thumbnails
 /// fit in, smallest first.
@@ -99,6 +104,66 @@ pub fn thumbnail(
         // A cache that cannot be written only costs the next visit a decode.
         let _ = write(&dir, &file, &image, &uri, stamp);
     }
+    Some(Ok(decode::shrink(image, max)))
+}
+
+/// Where the thumbnails of pictures inside archives are kept:
+/// `archive-thumbnails` in pixpixpix's cache folder.
+pub fn archive_root() -> Option<PathBuf> {
+    let dirs = directories::ProjectDirs::from("io.github", "paxel", "pixpixpix")?;
+    Some(dirs.cache_dir().join("archive-thumbnails"))
+}
+
+/// What names the picture `path` inside the archive file `archive` in the
+/// cache: the archive's URI, then the picture's path inside it. `None` for a
+/// path that is not inside `archive`.
+fn archive_uri(archive: &Path, path: &Path) -> Option<String> {
+    let inner = path.strip_prefix(archive).ok()?;
+    let inner: Vec<_> = inner
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    Some(format!("{}!/{}", uri(archive)?, inner.join("/")))
+}
+
+/// The cache file in `root` for the thumbnail of at most `max` pixels a
+/// side of the picture `path` inside the archive file `archive`.
+pub fn archive_cache_path(root: &Path, archive: &Path, path: &Path, max: u32) -> Option<PathBuf> {
+    let (dir, _) = size_dir(root, max);
+    let uri = archive_uri(archive, path)?;
+    Some(dir.join(format!("{:x}.png", md5::compute(uri))))
+}
+
+/// [`thumbnail`] for a file anywhere: one on disk with the shared cache
+/// `shared`, one inside an archive with pixpixpix's own cache `own`. There a
+/// cached thumbnail counts while the archive on disk (the outermost one)
+/// has the modification time and size it was made at, and is shown without
+/// unpacking anything.
+pub fn thumbnail_of(
+    shared: Option<&Path>,
+    own: Option<&Path>,
+    path: &Path,
+    max: u32,
+    cancel: &AtomicBool,
+) -> Option<Result<DecodedImage, String>> {
+    let Some(archive) = unpack::on_disk(path) else {
+        return thumbnail(shared, path, max, cancel);
+    };
+    let cached = own.and_then(|root| Some((root, archive_uri(&archive, path)?, stamp(&archive)?)));
+    let Some((root, uri, stamp)) = cached else {
+        return decode::decode_thumbnail(path, max, cancel);
+    };
+    let (dir, size) = size_dir(root, max);
+    let file = dir.join(format!("{:x}.png", md5::compute(&uri)));
+    if let Some(image) = read(&file, &uri, stamp) {
+        return Some(Ok(decode::shrink(image, max)));
+    }
+    let image = match decode::decode_thumbnail(path, size, cancel)? {
+        Ok(image) => image,
+        Err(e) => return Some(Err(e)),
+    };
+    // A cache that cannot be written only costs the next visit a decode.
+    let _ = write(&dir, &file, &image, &uri, stamp);
     Some(Ok(decode::shrink(image, max)))
 }
 

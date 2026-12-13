@@ -10,7 +10,8 @@
 # The runtime brings libturbojpeg, libheif (AVIF built in, the HEIC plugin
 # through its codecs-extra extension) and ffmpeg. libmpv is not in it and is
 # built here with libass and libplacebo, as Flathub's Celluloid does; it makes
-# the bundle GPL licensed.
+# the bundle GPL licensed. libarchive is built here too, only the library,
+# so archives do not depend on what the runtime happens to carry.
 app-id: io.github.paxel.pixpixpix
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
@@ -51,6 +52,26 @@ modules:
         url: https://github.com/haasn/libplacebo.git
         tag: v7.360.1
         commit: cee9b076f2c63104ccfd497fa79c39a867293ec4
+
+  # Only the library, for ZIP, CBZ, 7z, RAR and CBR; no passwords, so no
+  # crypto library.
+  - name: libarchive
+    config-opts:
+      - --disable-static
+      - --disable-bsdtar
+      - --disable-bsdcpio
+      - --disable-bsdcat
+      - --disable-bsdunzip
+      - --without-xml2
+      - --without-expat
+      - --without-nettle
+      - --without-openssl
+    cleanup:
+      - /share
+    sources:
+      - type: archive
+        url: https://github.com/libarchive/libarchive/releases/download/v3.8.11/libarchive-3.8.11.tar.xz
+        sha256: a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2
 
   # Only the library: pixpixpix draws mpv's frames itself.
   - name: libmpv

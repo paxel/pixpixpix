@@ -58,7 +58,14 @@ fn c_copies_the_shown_picture_and_shift_c_the_file() {
     shift_c.shift = true;
     assert_eq!(
         core.handle(Event::Key(shift_c)),
-        [Command::CopyFile(p("a.jpg"))]
+        [
+            Command::DecodeCollected(p("a.jpg")),
+            Command::CheckCollected(vec![p("a.jpg")]),
+            Command::CopyFiles {
+                paths: vec![p("a.jpg")],
+                cut: false,
+            }
+        ]
     );
 }
 

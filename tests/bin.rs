@@ -146,7 +146,7 @@ fn a_failed_restore_says_why_and_the_file_stays() {
 #[test]
 fn t_and_esc_close_the_bin_and_nothing_deletes_for_good() {
     let mut core = bin();
-    assert!(press(&mut core, Key::X).is_empty());
+    assert!(press(&mut core, Key::D).is_empty());
     assert!(press(&mut core, Key::G).is_empty());
     press(&mut core, Key::T);
     assert_eq!(core.view().overview, None);

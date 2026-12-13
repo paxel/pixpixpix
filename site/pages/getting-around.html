@@ -90,6 +90,24 @@ back with <kbd>b</kbd>, and stays hidden across starts until then.</p>
 <p>The dir column lists the current folder among its siblings; moving through it moves the image
 view along. A click on a folder goes there, a double-click goes into its first subfolder, and the
 <code>..</code> row on top goes to the parent. The key line tags what is on.</p>
+<p>ZIP, CBZ, 7z, RAR and CBR archives show among the folders, in a colour of their own and with
+their full file name. Entering one shows its pictures like a folder's; each picture is unpacked
+only when it is shown. The folders inside an archive are its subfolders, entered and left like
+folders on disk. An archive inside an archive opens the same way: it is unpacked into the
+temporary folder in pixpixpix's cache folder when it is entered, and every start deletes what
+has been there for more than a day. Videos, Live Photos and Motion Photos in an archive play
+from such a copy too, and <kbd>o</kbd> and <kbd>Shift</kbd>+<kbd>C</kbd> hand that copy to the
+other app or the clipboard. Archives are read with libarchive (see
+<a href="formats.html#native-libraries">Formats and libraries</a>); without it they still show,
+and entering one says what to install. <code>pixpixpix comic.cbz</code> opens an archive on its
+first picture, and "Open with" offers pixpixpix for archives without making it their default.</p>
+<p>Nothing changes files inside an archive. Trash, a written turn, the date correction and EXIF
+removal are not in the key line there and answer "read-only inside an archive"; turning a
+picture on screen and copying it work as everywhere, and an annotation is saved as a new file
+next to the archive.</p>
+<p>An archive protected by a password shows in another colour, in the dir column and in the
+overview. Entering it says that it is protected and cannot be opened; pixpixpix asks for no
+password.</p>
 <table>
 <thead><tr><th>Key</th><th>Action</th></tr></thead>
 <tbody>
@@ -115,6 +133,10 @@ with other apps through the freedesktop thumbnail cache. The dir column works th
 overview: the overview follows the folder it goes to. What you can do to the selected file is on
 <a href="turning-and-editing.html">Turning and editing</a> and
 <a href="trash-and-undo.html">Trash and undo</a>.</p>
+<p>Archives and the folders inside them are sections too, their headings in the archive colour.
+An archive inside an archive starts as an empty section and is read when it scrolls into
+view. Thumbnails of pictures inside archives are kept in pixpixpix's own cache folder until the
+archive changes, so a second visit unpacks nothing.</p>
 <table>
 <thead><tr><th>Key</th><th>Action</th></tr></thead>
 <tbody>

@@ -38,12 +38,47 @@ editing.</p>
 <thead><tr><th>Key</th><th>Action</th></tr></thead>
 <tbody>
 <tr><td><kbd>c</kbd></td><td>copy the picture as shown, for chats and image apps</td></tr>
-<tr><td><kbd>Shift+C</kbd></td><td>copy the file, for file managers</td></tr>
 <tr><td><kbd>o</kbd></td><td>open in another app</td></tr>
 </tbody>
 </table>
-<p>In the overview <kbd>c</kbd> and <kbd>Shift+C</kbd> copy the selected file's picture and file.
+<p>In the overview <kbd>c</kbd> copies the selected file's picture.
 Which app <kbd>o</kbd> opens is chosen in the <a href="settings.html">settings</a>.</p>
+
+<h2 id="collection">Collect, copy and move</h2>
+<p>Files are copied or moved together through a collection that grows file by file, in the image
+view and in the overview. It lasts until pixpixpix quits.</p>
+<table>
+<thead><tr><th>Key</th><th>Action</th></tr></thead>
+<tbody>
+<tr><td><kbd>Shift+C</kbd></td><td>add the file to the collection, marked to copy</td></tr>
+<tr><td><kbd>Shift+X</kbd></td><td>add the file to the collection, marked to move</td></tr>
+<tr><td><kbd>v</kbd></td><td>focus the pane of the collection; <kbd>v</kbd> or <kbd>Esc</kbd> goes back</td></tr>
+<tr><td><kbd>Left</kbd> / <kbd>Right</kbd></td><td>in the pane: pick a file</td></tr>
+<tr><td><kbd>y</kbd></td><td>in the pane: take the picked file out of the collection</td></tr>
+<tr><td><kbd>Shift+Y</kbd></td><td>empty the collection, from anywhere</td></tr>
+<tr><td><kbd>Shift+V</kbd></td><td>copy and move the collected files into the current folder</td></tr>
+</tbody>
+</table>
+<p>On a file that is already collected the other key switches its mark, and the same key again
+takes the file out. A file inside an archive can be collected to copy, not to move.</p>
+<p>While files are collected, a pane at the bottom right shows their thumbnails, each saying
+whether the file is copied or moved. It is not part of the <kbd>Tab</kbd> round and stays away
+in movie mode and the slideshow.</p>
+<p><kbd>Shift+V</kbd> pastes into the folder of the file shown, in the overview into the folder
+of the selected file, and with the focus on the folder column into the folder highlighted there.
+The files that arrive leave the collection. When a name is taken in that folder, pixpixpix asks
+for each such file: <kbd>Enter</kbd> lands it under a free name like <code>name (2).jpg</code>,
+<kbd>r</kbd> replaces the file that is there, which goes to the trash, and <kbd>s</kbd> or
+<kbd>Esc</kbd> skips the file, which stays in the collection. Nothing is pasted into an
+archive. A file moved to another drive is copied and compared before the original is
+removed.</p>
+<p><kbd>u</kbd> takes the last paste back as a whole: the moved files return to where they
+were, the copies go to the trash, and a file that was replaced comes back from it. A moved
+file whose old place is taken meanwhile stays where it was pasted, and pixpixpix says so.
+<kbd>u</kbd> undoes whatever was done last, a paste or a trashing.</p>
+<p>The collected files are on the system clipboard as well, so a file manager can paste them.
+It moves them when every collected file is marked to move, and copies them otherwise; on macOS
+Finder always copies. Emptying the collection leaves the clipboard as it is.</p>
 
 <h2>Metadata</h2>
 <p><kbd>i</kbd> opens a panel with camera, lens, exposure, capture date and location. The capture

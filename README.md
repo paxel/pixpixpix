@@ -35,17 +35,17 @@ On Linux with Homebrew:
 brew install paxel/tap/pixpixpix
 ```
 
-Three optional libraries come from your distribution: libmpv for videos, libheif for
-HEIC/HEIF and AVIF, libturbojpeg for lossless JPEG turns. Without them everything else
-works.
+Four optional libraries come from your distribution: libmpv for videos, libheif for
+HEIC/HEIF and AVIF, libturbojpeg for lossless JPEG turns, libarchive for ZIP, CBZ, 7z, RAR
+and CBR archives. Without them everything else works.
 
 ```sh
 # Fedora
-sudo dnf install mpv-libs libheif turbojpeg
+sudo dnf install mpv-libs libheif turbojpeg libarchive
 # Debian, Ubuntu
-sudo apt install libmpv2 libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libturbojpeg
+sudo apt install libmpv2 libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libturbojpeg libarchive13t64
 # Arch
-sudo pacman -S mpv libheif libjpeg-turbo
+sudo pacman -S mpv libheif libjpeg-turbo libarchive
 ```
 
 On macOS with Homebrew:
@@ -54,8 +54,8 @@ On macOS with Homebrew:
 brew install --cask paxel/tap/pixpixpix
 ```
 
-The cask brings libheif and jpeg-turbo with it and the app bundles libmpv, so there is
-nothing else to install.
+The cask brings libheif and jpeg-turbo with it, the app bundles libmpv and macOS has
+libarchive, so there is nothing else to install.
 
 A Flatpak, release tarballs and building from source are on the
 [Install](https://paxel.github.io/pixpixpix/install.html) page.
@@ -68,8 +68,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-Tests that need libheif, libmpv or libturbojpeg check the library-present branch when
-the library is installed and the clear error otherwise. CI installs all three on
+Tests that need libheif, libmpv, libturbojpeg or libarchive check the library-present branch
+when the library is installed and the clear error otherwise. CI installs all four on
 Linux x86_64, Linux aarch64 and macOS arm64.
 
 `PIXPIXPIX_TIMING=1` prints the time from launch to the first frame. `PIXPIXPIX_DEBUG=1`

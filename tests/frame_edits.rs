@@ -272,6 +272,13 @@ fn a_frame_is_copied_as_a_picture_and_shift_c_copies_the_video_file() {
     shift_c.shift = true;
     assert_eq!(
         core.handle(Event::Key(shift_c)),
-        [Command::CopyFile(p("clip.mp4"))]
+        [
+            Command::DecodeCollected(p("clip.mp4")),
+            Command::CheckCollected(vec![p("clip.mp4")]),
+            Command::CopyFiles {
+                paths: vec![p("clip.mp4")],
+                cut: false,
+            }
+        ]
     );
 }

@@ -305,10 +305,10 @@ fn key_line_lists_the_image_view_keys() {
             "L/R",
             "Enter",
             "C",
-            "Shift+C",
+            "Shift+C/X",
             "O",
             "I",
-            "X",
+            "D",
             "P",
             "G",
             "N",
@@ -561,7 +561,8 @@ fn band_shows_the_cached_images_in_folder_order_with_the_current_one_marked() {
             animated: false,
             images: 1,
             video: false,
-            motion: None
+            motion: None,
+            trash: None
         })
     );
 }
@@ -588,7 +589,8 @@ fn broken_files_are_in_the_band_without_an_image() {
             animated: false,
             images: 1,
             video: false,
-            motion: None
+            motion: None,
+            trash: None
         })
     );
 }

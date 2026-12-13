@@ -9,12 +9,14 @@ use std::time::{Duration, Instant};
 
 use crate::decode::{DecodedImage, Frame};
 use crate::metadata::{Metadata, Strip};
+use crate::paste::{Clash, Landed, Outcome};
 use crate::rotate::Rotation;
 use crate::settings::Settings;
 use crate::startup::NoFile;
 use crate::tracks::Kind;
-use crate::{associations, folder};
+use crate::{associations, folder, unpack};
 
+mod collection;
 mod edits;
 mod info;
 mod overview;
@@ -26,6 +28,7 @@ pub use edits::{
 };
 use edits::{Dialog, Edits, Exporting};
 
+pub use collection::{ClashChoice, Collected, Fate, PasteClash};
 use info::Info;
 pub use info::{DATE_FORMAT_ERROR, MetadataView};
 
@@ -77,6 +80,10 @@ pub enum Key {
     T,
     A,
     J,
+    D,
+    E,
+    V,
+    Y,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,6 +334,41 @@ pub enum Event {
     },
     /// The [`Command::ScanOverview`] with this number found every folder.
     OverviewScanned(u64),
+    /// A [`Command::Paste`] finished: what became of each file.
+    Pasted {
+        dir: PathBuf,
+        outcomes: Vec<(PathBuf, Outcome)>,
+    },
+    /// A [`Command::UndoPaste`] finished: each file and whether it went
+    /// back.
+    PasteUndone(Vec<(Landed, Result<(), String>)>),
+    /// The answer to the [`PasteClash`] asked.
+    PasteClash(ClashChoice),
+    /// A [`Command::DecodeCollected`] finished.
+    CollectedDecoded {
+        path: PathBuf,
+        result: Result<DecodedImage, String>,
+    },
+    /// The file with this index in the collection's pane was clicked.
+    CollectedClicked(usize),
+    /// These files of a [`Command::CheckCollected`] are gone from disk.
+    CollectedGone(Vec<PathBuf>),
+    /// Which of the archives directly in `dir` are protected by a password,
+    /// told before the [`Event::DirsListed`] of `dir`.
+    ArchivesProtected {
+        dir: PathBuf,
+        archives: Vec<PathBuf>,
+    },
+    /// The overview shows the heading of this section, an archive inside an
+    /// archive that is not read yet.
+    SectionShown(PathBuf),
+    /// A [`Command::ScanSection`] finished: the folders with media files in
+    /// the archive `dir`, as [`Event::OverviewSection`] tells them.
+    SectionFilled {
+        scan: u64,
+        dir: PathBuf,
+        found: Vec<(PathBuf, Vec<PathBuf>)>,
+    },
     /// The overview shows these tiles of [`Overview::tiles`].
     OverviewVisible(Range<usize>),
     /// A [`Command::DecodeThumbnail`] for this size finished.
@@ -449,9 +491,12 @@ pub enum Command {
     /// Put the files back from the trash where they were, answered by
     /// [`Event::Restored`].
     Restore(Vec<PathBuf>),
-    /// Put the file itself on the clipboard, for file managers; answered by
-    /// [`Event::Copied`].
-    CopyFile(PathBuf),
+    /// Put the files themselves on the clipboard, for file managers, which
+    /// move them when `cut`; answered by [`Event::Copied`].
+    CopyFiles {
+        paths: Vec<PathBuf>,
+        cut: bool,
+    },
     /// Put the pixels, with `shapes` drawn into them and turned by
     /// `rotation`, on the clipboard, answered by [`Event::Copied`].
     Copy {
@@ -545,6 +590,32 @@ pub enum Command {
     ScanOverview {
         scan: u64,
         root: PathBuf,
+        dots: bool,
+    },
+    /// Copy or move each of `items` into the folder `dir`, off the UI
+    /// thread, a taken name handled as `clash` says; answered by one
+    /// [`Event::Pasted`].
+    Paste {
+        items: Vec<(PathBuf, Fate)>,
+        dir: PathBuf,
+        clash: Clash,
+    },
+    /// Take these pasted files back, off the UI thread: moved ones return,
+    /// copies go to the trash, replaced files come back; answered by an
+    /// [`Event::PasteUndone`].
+    UndoPaste(Vec<Landed>),
+    /// Make the thumbnail of a collected file for the pane; answered by an
+    /// [`Event::CollectedDecoded`].
+    DecodeCollected(PathBuf),
+    /// Look which of these collected files are gone from disk; answered by
+    /// an [`Event::CollectedGone`] if any is.
+    CheckCollected(Vec<PathBuf>),
+    /// Scan the archive inside an archive `dir` like [`Command::ScanOverview`]
+    /// scans its root, for the scan numbered `scan`; answered by one
+    /// [`Event::SectionFilled`].
+    ScanSection {
+        scan: u64,
+        dir: PathBuf,
         dots: bool,
     },
     /// The running scan is no longer needed; it reports nothing more.
@@ -721,6 +792,10 @@ fn key_named(name: &str) -> Option<Key> {
         "T" => Key::T,
         "A" => Key::A,
         "J" => Key::J,
+        "D" => Key::D,
+        "E" => Key::E,
+        "V" => Key::V,
+        "Y" => Key::Y,
         _ => return None,
     })
 }
@@ -754,6 +829,8 @@ pub enum Notice {
     Copied,
     /// A file of the bin view is back where it came from.
     Restored,
+    /// The last key would have changed a file inside an archive.
+    ReadOnly,
 }
 
 /// The bottom line: the keys of the focused area and an optional notice.
@@ -799,8 +876,8 @@ const IMAGE_VIEW_KEYS: &[KeyHint] = &[
         action: "copy picture",
     },
     KeyHint {
-        keys: "Shift+C",
-        action: "copy file",
+        keys: "Shift+C/X",
+        action: "collect to copy/move",
     },
     KeyHint {
         keys: "O",
@@ -811,7 +888,7 @@ const IMAGE_VIEW_KEYS: &[KeyHint] = &[
         action: "info",
     },
     KeyHint {
-        keys: "X",
+        keys: "D",
         action: "trash",
     },
     KeyHint {
@@ -897,7 +974,7 @@ const BIN_PREVIEW_KEYS: &[KeyHint] = &[
     },
 ];
 
-/// The keys while `Shift`+`x` asks.
+/// The keys while `Shift`+`d` asks.
 const TRASH_SECTION_KEYS: &[KeyHint] = &[
     KeyHint {
         keys: "Enter",
@@ -908,6 +985,17 @@ const TRASH_SECTION_KEYS: &[KeyHint] = &[
         action: "keep them",
     },
 ];
+
+impl Core {
+    /// The key line's entry for `u`, while it has something to take back.
+    fn undo_key(&self) -> Option<KeyHint> {
+        if self.undoes_paste() {
+            Some(collection::UNDO_PASTE_KEY)
+        } else {
+            (!self.trashed.is_empty()).then_some(UNDO_TRASH_KEY)
+        }
+    }
+}
 
 /// While something trashed can be put back.
 const UNDO_TRASH_KEY: KeyHint = KeyHint {
@@ -1100,7 +1188,7 @@ const SHOW_KEYS: [KeyHint; 2] = [
 ];
 
 /// The keys of movie mode; they say what a press does now.
-fn film_keys(playing: bool, muted: bool) -> Vec<KeyHint> {
+fn film_keys(playing: bool, muted: bool, series: bool) -> Vec<KeyHint> {
     let mut keys = vec![
         KeyHint {
             keys: "Space",
@@ -1137,6 +1225,14 @@ fn film_keys(playing: bool, muted: bool) -> Vec<KeyHint> {
         KeyHint {
             keys: "J",
             action: "subtitles",
+        },
+        KeyHint {
+            keys: "E",
+            action: if series {
+                "stop after this film"
+            } else {
+                "next episode"
+            },
         },
     ];
     keys.extend(SHOW_KEYS);
@@ -1210,8 +1306,8 @@ const GALLERY_KEYS: &[KeyHint] = &[
         action: "copy picture",
     },
     KeyHint {
-        keys: "Shift+C",
-        action: "copy file",
+        keys: "Shift+C/X",
+        action: "collect to copy/move",
     },
     KeyHint {
         keys: "L/R",
@@ -1222,7 +1318,7 @@ const GALLERY_KEYS: &[KeyHint] = &[
         action: "open in another app",
     },
     KeyHint {
-        keys: "X",
+        keys: "D",
         action: "trash",
     },
     KeyHint {
@@ -1393,7 +1489,7 @@ pub struct BinItem {
     pub deleted: i64,
 }
 
-/// The question before `Shift`+`x` trashes every file of a folder.
+/// The question before `Shift`+`d` trashes every file of a folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrashSection {
     pub dir: PathBuf,
@@ -1478,6 +1574,9 @@ pub struct Thumb {
     pub video: bool,
     /// The file is a photo with a video of the moment.
     pub motion: Option<MotionKind>,
+    /// Between its place and the trash, if it is: shown with a bin, and no
+    /// file to go to.
+    pub trash: Option<TrashMark>,
 }
 
 /// The kind of a photo with a video of the moment.
@@ -1712,6 +1811,9 @@ pub struct View {
     /// The size of the area the image is shown in; zero until the UI reports
     /// it.
     pub viewport: Points,
+    /// The archives known to be protected by a password; the dir column
+    /// shows them in a colour of their own.
+    pub protected: BTreeSet<PathBuf>,
     /// Why the folder could not be read the last time it was listed.
     pub folder_error: Option<String>,
     pub focus: Focus,
@@ -1725,7 +1827,7 @@ pub struct View {
     pub settings_open: bool,
     /// The About page, opened from the settings screen.
     pub about: Option<About>,
-    /// `Shift`+`x` in the overview asks before trashing a folder's files.
+    /// `Shift`+`d` in the overview asks before trashing a folder's files.
     pub trash_section: Option<TrashSection>,
     /// A file of the bin view shown large by `Enter`.
     pub bin_preview: Option<BinPreview>,
@@ -1743,6 +1845,8 @@ pub struct View {
     pub rotation_error: Option<String>,
     /// Why the last file could not be moved to the trash.
     pub trash_error: Option<String>,
+    /// Quitting waits for the files on their way to or from the trash.
+    pub finishing_trash: bool,
     /// Why the last `c` could not put the image on the clipboard.
     pub copy_error: Option<String>,
     /// While the main area plays an animation: when its next frame is due,
@@ -1774,8 +1878,18 @@ pub struct View {
     pub export: Option<ExportView>,
     /// While the metadata view is open: the metadata of the current file.
     pub metadata: Option<MetadataView>,
-    /// What the last key did to the video, until the next key.
+    /// What the last key did to the video or the collection, until the
+    /// next key.
     pub note: Option<Note>,
+    /// The files collected to be copied or moved together, in the order
+    /// they were collected; a pane shows them while there are any.
+    pub collection: Vec<Collected>,
+    /// The file picked in the collection's pane while it has the focus.
+    pub collection_selected: Option<usize>,
+    /// The question about a pasted file whose name is taken.
+    pub paste_clash: Option<PasteClash>,
+    /// Why files of the last paste could not be copied or moved.
+    pub paste_error: Option<String>,
     /// While movie mode shows the picture alone.
     pub show: Option<ShowView>,
     /// While the time to jump to in the video is asked for.
@@ -1837,6 +1951,19 @@ pub struct Core {
     /// The trashing `u` asked to put back while some of its files were not
     /// in the trash yet; it goes back once they all are.
     undo_waiting: Option<Vec<PathBuf>>,
+    /// The file last picked in the collection's pane, picked again when the
+    /// pane gets the focus back.
+    collection_picked: usize,
+    /// The paste of the collection under way.
+    pasting: Option<collection::Pasting>,
+    /// The pastes `u` can take back, the last one last; they live until
+    /// pixpixpix quits.
+    pastes: Vec<collection::Paste>,
+    /// A paste is being taken back right now.
+    unpasting: bool,
+    /// Files `u` asked the trash to put back and that are not reported back
+    /// yet.
+    restoring: BTreeSet<PathBuf>,
     /// Files whose last decode found an animation.
     animated: BTreeSet<PathBuf>,
     /// The animation of the current file, once the first frame is shown.
@@ -1885,6 +2012,11 @@ pub struct Core {
     slides: Slides,
     /// `?` showed the keys of what shows alone; hidden again on every start.
     show_keys: bool,
+    /// `e` in movie mode: the next video of the folder starts when a film
+    /// ends. Off at every start.
+    series: bool,
+    /// The next episode, from the end of the film before it until it plays.
+    episode: Option<PathBuf>,
     /// The screen was asked to stay awake.
     awake: bool,
 }
@@ -2025,6 +2157,7 @@ impl Core {
                 focus: Focus::Image,
                 band_highlight: None,
                 dir_column: None,
+                protected: BTreeSet::new(),
                 settings: Settings::default(),
                 settings_open: false,
                 about: None,
@@ -2036,6 +2169,7 @@ impl Core {
                 rotation: Rotation::None,
                 rotation_error: None,
                 trash_error: None,
+                finishing_trash: false,
                 copy_error: None,
                 next_frame_in: None,
                 cat: None,
@@ -2050,6 +2184,10 @@ impl Core {
                 export: None,
                 metadata: None,
                 note: None,
+                collection: Vec::new(),
+                collection_selected: None,
+                paste_clash: None,
+                paste_error: None,
                 show: None,
                 jump: None,
                 blend: None,
@@ -2075,6 +2213,11 @@ impl Core {
             trashing: BTreeSet::new(),
             trashed: Vec::new(),
             undo_waiting: None,
+            collection_picked: 0,
+            pasting: None,
+            pastes: Vec::new(),
+            unpasting: false,
+            restoring: BTreeSet::new(),
             animated: BTreeSet::new(),
             animation: None,
             cat: None,
@@ -2098,6 +2241,8 @@ impl Core {
             show: None,
             slides: Slides::default(),
             show_keys: false,
+            series: false,
+            episode: None,
             awake: false,
         };
         (core, commands)
@@ -2127,11 +2272,37 @@ impl Core {
         commands.extend(self.sync_inner());
         commands.extend(self.sync_motion());
         commands.extend(self.sync_video());
+        commands.extend(self.sync_episode());
         commands.extend(self.sync_show());
         commands.extend(self.sync_awake());
         commands.extend(self.sync_info());
+        // The quit that waited for the trash: the last move is reported.
+        if self.view.finishing_trash && !self.moving() {
+            self.view.finishing_trash = false;
+            commands.push(Command::Quit);
+        }
         self.publish();
         commands
+    }
+
+    /// Whether files are on their way to or from the trash.
+    fn moving(&self) -> bool {
+        !self.trashing.is_empty()
+            || self.undo_waiting.is_some()
+            || !self.restoring.is_empty()
+            || self.pasting()
+    }
+
+    /// `Ctrl`+`q` or the window's close button: quits, after the files on
+    /// their way to or from the trash have arrived; asked again meanwhile,
+    /// at once.
+    fn quit(&mut self) -> Vec<Command> {
+        if self.view.finishing_trash || !self.moving() {
+            return vec![Command::Quit];
+        }
+        self.view.finishing_trash = true;
+        // A click on the close button would close the window now.
+        vec![Command::KeepOpen]
     }
 
     fn dispatch(&mut self, event: Event) -> Vec<Command> {
@@ -2181,7 +2352,32 @@ impl Core {
                 Vec::new()
             }
             Event::RotationWritten { path, result } => self.rotation_written(path, result),
-            Event::Trashed { path, result } => self.trashed(&path, result),
+            Event::Trashed { path, result } => {
+                let collected = self.view.collection.len();
+                if result.is_ok() {
+                    self.uncollect_trashed(&path);
+                }
+                let mut commands = self.trashed(&path, result);
+                if self.view.collection.len() != collected {
+                    commands.extend(self.offer_collection());
+                }
+                commands
+            }
+            Event::Pasted { dir, outcomes } => self.pasted(&dir, outcomes),
+            Event::PasteClash(choice) => self.answer_clash(choice),
+            Event::PasteUndone(results) => self.paste_undone(&results),
+            Event::CollectedDecoded { path, result } => {
+                self.collected_decoded(&path, result);
+                Vec::new()
+            }
+            Event::CollectedClicked(index) => {
+                self.collected_clicked(index);
+                Vec::new()
+            }
+            Event::CollectedGone(gone) => {
+                self.uncollect(&gone);
+                self.offer_collection()
+            }
             Event::Restored { paths, result } => self.restored(paths, result),
             Event::BinListed(result) => self.bin_listed(result),
             Event::BinRestored { file, result } => self.bin_restored(&file, result),
@@ -2262,7 +2458,11 @@ impl Core {
                 self.video_frame(path, image, position);
                 Vec::new()
             }
-            Event::VideoEnded(path) => self.video_stopped(&path, None),
+            Event::VideoEnded(path) => {
+                let mut commands = self.video_stopped(&path, None);
+                commands.extend(self.next_episode());
+                commands
+            }
             Event::VideoFailed { path, message } => self.video_stopped(&path, Some(message)),
             Event::StepVideo(step) => self.step_video(step),
             Event::OpenJump => {
@@ -2321,6 +2521,15 @@ impl Core {
                 Vec::new()
             }
             Event::OverviewSection { scan, dir, files } => self.overview_section(scan, &dir, files),
+            Event::ArchivesProtected { dir, archives } => {
+                self.view
+                    .protected
+                    .retain(|known| known.parent() != Some(&dir));
+                self.view.protected.extend(archives);
+                Vec::new()
+            }
+            Event::SectionShown(dir) => self.section_shown(dir),
+            Event::SectionFilled { scan, dir, found } => self.section_filled(scan, &dir, found),
             Event::OverviewScanned(scan) => {
                 self.overview_scanned(scan);
                 Vec::new()
@@ -2339,8 +2548,9 @@ impl Core {
             }
             Event::OpenTile(index) => self.open_tile(index),
             Event::ThumbnailWheel { larger } => self.wheel_thumbnails(larger),
-            // Without unsaved edits the window just closes.
-            Event::CloseRequested => vec![Command::Quit],
+            // Without unsaved edits the window just closes, once the trash
+            // is done.
+            Event::CloseRequested => self.quit(),
             Event::DrawStart(at) => {
                 self.draw_start(at);
                 Vec::new()
@@ -2479,15 +2689,23 @@ impl Core {
         }
         if self.view.overview.is_some() && !self.covered() {
             let mut keys = overview_keys(self.view.focus, self.view.dir_column.is_some());
-            if !self.trashed.is_empty()
-                && let Some(at) = keys.iter().position(|k| k.keys == "X")
-            {
-                keys.insert(at.saturating_add(1), UNDO_TRASH_KEY);
+            if let Some(undo) = self.undo_key() {
+                let at = keys
+                    .iter()
+                    .position(|k| k.keys == "D")
+                    .or_else(|| keys.iter().position(|k| k.keys == "Shift+C/X"));
+                if let Some(at) = at {
+                    keys.insert(at.saturating_add(1), undo);
+                }
             }
             if self.info.is_some() {
                 for key in keys.iter_mut().filter(|k| k.keys == "I") {
                     key.action = "hide info";
                 }
+            }
+            // Nothing changes files inside an archive.
+            if self.selected_path().is_some_and(|p| unpack::inside(&p)) {
+                keys.retain(|k| k.keys != "D" && k.keys != "L/R");
             }
             self.view.key_line.keys = keys;
         } else if self.view.focus == Focus::Image && !self.covered() {
@@ -2505,15 +2723,25 @@ impl Core {
                 let unsaved = self.has_unsaved();
                 keys.retain(|k| k.keys != "L/R" && (unsaved || k.keys != "Enter"));
             }
+            // Nothing changes files inside an archive; turning the picture
+            // on screen does not.
+            if self.current.as_deref().is_some_and(unpack::inside) {
+                let unsaved = self.has_unsaved();
+                keys.retain(|k| k.keys != "D" && (unsaved || k.keys != "Enter"));
+            }
             if self.has_unsaved() {
                 for key in keys.iter_mut().filter(|k| k.keys == "Enter") {
                     *key = SAVE_KEY;
                 }
             }
-            if !self.trashed.is_empty()
-                && let Some(at) = keys.iter().position(|k| k.keys == "X")
-            {
-                keys.insert(at.saturating_add(1), UNDO_TRASH_KEY);
+            if let Some(undo) = self.undo_key() {
+                let at = keys
+                    .iter()
+                    .position(|k| k.keys == "D")
+                    .or_else(|| keys.iter().position(|k| k.keys == "Shift+C/X"));
+                if let Some(at) = at {
+                    keys.insert(at.saturating_add(1), undo);
+                }
             }
             if self.movable()
                 && let Some(at) = keys.iter().position(|k| k.keys == "+/-")
@@ -2530,8 +2758,27 @@ impl Core {
         if !self.covered() && self.view.overview.is_none() {
             self.publish_pane_keys();
         }
+        // While files are collected their pane and the paste are a key
+        // away: after the keys that collect, or before the keys of every
+        // screen.
+        if !self.view.collection.is_empty() && !self.covered() {
+            let keys = &mut self.view.key_line.keys;
+            let at = keys
+                .iter()
+                .position(|k| k.keys == "Shift+C/X")
+                .map(|at| at.saturating_add(1))
+                .or_else(|| keys.iter().position(|k| k.keys == "S"))
+                .unwrap_or(keys.len());
+            keys.splice(at..at, [collection::PANE_KEY, collection::PASTE_KEY]);
+        }
+        if self.view.collection_selected.is_some() && !self.covered() {
+            self.view.key_line.keys = collection::PANE_KEYS.to_vec();
+        }
         if self.dialog.is_some() {
             self.view.key_line.keys = SAVE_DIALOG_KEYS.to_vec();
+        }
+        if self.view.paste_clash.is_some() {
+            self.view.key_line.keys = collection::CLASH_KEYS.to_vec();
         }
         if self.view.trash_section.is_some() {
             self.view.key_line.keys = TRASH_SECTION_KEYS.to_vec();
@@ -2555,7 +2802,7 @@ impl Core {
         match self.show {
             Some(ShowKind::Film) => {
                 let (playing, muted) = (self.video.as_ref().is_some_and(|v| v.playing), self.muted);
-                self.view.key_line.keys = film_keys(playing, muted);
+                self.view.key_line.keys = film_keys(playing, muted, self.series);
             }
             Some(ShowKind::Slides) => {
                 self.view.key_line.keys = slides_keys(self.slides.paused);
@@ -2859,11 +3106,73 @@ impl Core {
         vec![Command::SetFullscreen(false)]
     }
 
+    /// `e` in movie mode: turns the next episode on or off and says so.
+    fn toggle_series(&mut self) -> Vec<Command> {
+        self.series = !self.series;
+        let text = if self.series {
+            "next episode on"
+        } else {
+            "next episode off"
+        };
+        self.tell(text.to_owned(), false);
+        Vec::new()
+    }
+
+    /// The film of movie mode played to its end: with the next episode on,
+    /// the next video of the folder is gone to; it plays once it shows.
+    fn next_episode(&mut self) -> Vec<Command> {
+        if !self.series || self.show != Some(ShowKind::Film) {
+            return Vec::new();
+        }
+        let after = self
+            .current
+            .as_ref()
+            .and_then(|c| self.files.iter().position(|f| f == c))
+            .map_or(self.files.len(), |i| i.saturating_add(1));
+        let Some(next) = self
+            .files
+            .iter()
+            .skip(after)
+            .find(|f| folder::is_video(f))
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        self.episode = Some(next.clone());
+        self.go_to(next)
+    }
+
+    /// Plays the next episode once its first frame shows; it is given up
+    /// when movie mode was left, another file shows or it cannot be shown.
+    fn sync_episode(&mut self) -> Vec<Command> {
+        let Some(next) = self.episode.clone() else {
+            return Vec::new();
+        };
+        if self.show != Some(ShowKind::Film)
+            || self.current.as_ref() != Some(&next)
+            || matches!(self.screen, Screen::Error { .. })
+        {
+            self.episode = None;
+            return Vec::new();
+        }
+        if self
+            .video
+            .as_ref()
+            .is_some_and(|v| v.path == next && !v.started)
+        {
+            self.episode = None;
+            return self.toggle_play();
+        }
+        Vec::new()
+    }
+
     /// Movie mode ends with its film: played to the end, failed or gone. The
     /// slideshow ends when no file is left to show.
     fn sync_show(&mut self) -> Vec<Command> {
         let over = match self.show {
-            Some(ShowKind::Film) => !self.video.as_ref().is_some_and(|v| v.started),
+            Some(ShowKind::Film) => {
+                self.episode.is_none() && !self.video.as_ref().is_some_and(|v| v.started)
+            }
             Some(ShowKind::Slides) => self.current.is_none(),
             None => false,
         };
@@ -2891,7 +3200,7 @@ impl Core {
     /// The keys of the slideshow; every other key does nothing there.
     fn slides_key(&mut self, key: KeyPress) -> Vec<Command> {
         let commands = match (key.key, key.command) {
-            (Key::Q, true) => vec![Command::Quit],
+            (Key::Q, true) => self.quit(),
             (Key::Escape, false) => self.leave_show(),
             (Key::F, false) if key.shift => self.leave_show(),
             (Key::Space, false) => {
@@ -3008,13 +3317,14 @@ impl Core {
     /// The keys of movie mode; every other key does nothing there.
     fn film_key(&mut self, key: KeyPress) -> Vec<Command> {
         let commands = match (key.key, key.command) {
-            (Key::Q, true) => vec![Command::Quit],
+            (Key::Q, true) => self.quit(),
             (Key::Escape, false) => self.leave_show(),
             (Key::F, false) if key.shift => self.leave_show(),
             (Key::Space, false) => self.toggle_play(),
             (Key::M, false) => self.toggle_mute(),
             (Key::A, false) => self.next_track(Kind::Audio),
             (Key::J, false) => self.next_track(Kind::Subtitles),
+            (Key::E, false) => self.toggle_series(),
             (Key::G, false) if key.shift => {
                 self.open_jump();
                 Vec::new()
@@ -3037,8 +3347,8 @@ impl Core {
             }
             _ => Vec::new(),
         };
-        // A paused film says where it stands.
-        if self.video.as_ref().is_some_and(|v| !v.playing) {
+        // A paused film says where it stands, unless `m` just said what it did.
+        if !matches!(key.key, Key::M | Key::E) && self.video.as_ref().is_some_and(|v| !v.playing) {
             self.film_note();
         }
         commands
@@ -3124,8 +3434,11 @@ impl Core {
         let Some(video) = self.video.as_ref().filter(|v| !v.motion || v.started) else {
             return Vec::new();
         };
+        let started = video.started;
         self.muted = !self.muted;
-        if video.started {
+        let text = if self.muted { "muted" } else { "sound on" };
+        self.tell(text.to_owned(), false);
+        if started {
             vec![Command::MuteVideo(self.muted)]
         } else {
             Vec::new()
@@ -3334,9 +3647,9 @@ impl Core {
             .then(|| {
                 self.band_highlight
                     .as_ref()
-                    .and_then(|h| band.iter().position(|t| t.path == *h))
+                    .and_then(|h| band.iter().position(|t| t.path == *h && t.trash.is_none()))
                     .or_else(|| band.iter().position(|t| t.current))
-                    .or((!band.is_empty()).then_some(0))
+                    .or_else(|| band.iter().position(|t| t.trash.is_none()))
             })
             .flatten();
         self.band_highlight = index.and_then(|i| band.get(i)).map(|t| t.path.clone());
@@ -3445,7 +3758,7 @@ impl Core {
         // The field of the time to jump to takes every key but quit.
         if self.view.jump.is_some() {
             return match (key.key, key.command) {
-                (Key::Q, true) => vec![Command::Quit],
+                (Key::Q, true) => self.quit(),
                 (Key::Enter, false) => self.jump(),
                 (Key::Escape, false) => {
                     self.view.jump = None;
@@ -3454,6 +3767,21 @@ impl Core {
                 _ => Vec::new(),
             };
         }
+        // The question about a taken name takes every key but quit.
+        if self.view.paste_clash.is_some() {
+            return match (key.key, key.command) {
+                (Key::Q, true) => self.quit(),
+                (Key::Enter, false) => self.answer_clash(ClashChoice::Rename),
+                (Key::R, false) => self.answer_clash(ClashChoice::Replace),
+                (Key::S | Key::Escape, false) => self.answer_clash(ClashChoice::Skip),
+                _ => Vec::new(),
+            };
+        }
+        // The whole collection goes from every screen.
+        if key.key == Key::Y && key.shift && !key.command {
+            self.empty_collection();
+            return Vec::new();
+        }
         match self.show {
             Some(ShowKind::Film) => return self.film_key(key),
             Some(ShowKind::Slides) => return self.slides_key(key),
@@ -3461,7 +3789,7 @@ impl Core {
         }
         if self.view.trash_section.is_some() {
             return match (key.key, key.command) {
-                (Key::Q, true) => vec![Command::Quit],
+                (Key::Q, true) => self.quit(),
                 (Key::Enter, false) => self.answer_trash_section(true),
                 (Key::Escape, false) => self.answer_trash_section(false),
                 _ => Vec::new(),
@@ -3469,7 +3797,7 @@ impl Core {
         }
         if self.view.about.is_some() && !self.view.settings_open {
             return match (key.key, key.command) {
-                (Key::Q, true) => vec![Command::Quit],
+                (Key::Q, true) => self.quit(),
                 (Key::Escape | Key::F1, false) => {
                     self.close_about();
                     Vec::new()
@@ -3479,7 +3807,7 @@ impl Core {
         }
         if self.view.settings_open {
             match (key.key, key.command) {
-                (Key::Q, true) => return vec![Command::Quit],
+                (Key::Q, true) => return self.quit(),
                 (Key::Escape | Key::F1, false) if self.view.about.is_some() => self.close_about(),
                 (Key::F1, false) => return self.open_about(),
                 (Key::S | Key::Escape, false) => {
@@ -3492,8 +3820,19 @@ impl Core {
             }
             return Vec::new();
         }
+        // The collection's pane takes every key but quit and the one for the
+        // key line while it has the focus.
+        if self.view.collection_selected.is_some() && key.key != Key::Question {
+            return match (key.key, key.command) {
+                (Key::Q, true) => self.quit(),
+                (_, true) => Vec::new(),
+                _ => self.collection_key(key),
+            };
+        }
         match (key.key, key.command) {
-            (Key::Q, true) => vec![Command::Quit],
+            (Key::Q, true) => self.quit(),
+            (Key::V, false) if key.shift => self.paste_here(),
+            (Key::V, false) => self.focus_collection(),
             (Key::S, false) => self.open_settings(),
             (Key::F1, false) => self.open_about(),
             (Key::F, false) if key.shift => self.enter_show(),
@@ -3513,7 +3852,7 @@ impl Core {
             (Key::G, false) if self.view.overview.as_ref().is_some_and(|o| o.bin) => Vec::new(),
             (Key::G, false) => self.toggle_overview(),
             (Key::T, false) => self.toggle_bin(),
-            (Key::X, false)
+            (Key::D, false)
                 if key.shift && self.view.overview.is_some() && self.view.focus == Focus::Image =>
             {
                 self.ask_trash_section();
@@ -3521,10 +3860,13 @@ impl Core {
             }
             (Key::C, false) if key.shift && self.view.overview.is_some() => {
                 if self.view.focus == Focus::Image {
-                    self.copy_file()
+                    self.collect(Fate::Copy)
                 } else {
                     Vec::new()
                 }
+            }
+            (Key::X, false) if key.shift && self.view.overview.is_some() => {
+                self.collect(Fate::Move)
             }
             _ if self.view.overview.is_some() && key.command => Vec::new(),
             _ if self.view.overview.is_some() => self.overview_key(key.key),
@@ -3587,7 +3929,12 @@ impl Core {
             }
             (_, true) => Vec::new(),
             (Key::Period, false) if key.shift && self.view.focus == Focus::Dirs => self.keep_dots(),
-            (Key::C, false) if key.shift && self.view.focus == Focus::Image => self.copy_file(),
+            (Key::C, false) if key.shift && self.view.focus == Focus::Image => {
+                self.collect(Fate::Copy)
+            }
+            (Key::X, false) if key.shift && self.view.focus == Focus::Image => {
+                self.collect(Fate::Move)
+            }
             _ => match self.view.focus {
                 Focus::Dirs => self.dir_key(key.key),
                 Focus::Image => self.image_key(key.key),
@@ -3749,12 +4096,17 @@ impl Core {
     /// hides the band as `b` does there, the shown file kept.
     fn band_key(&mut self, key: Key) -> Vec<Command> {
         let index = self.view.band_highlight;
+        // A thumb between its place and the trash has no file to go to.
+        let free = |i: &usize| self.view.band.get(*i).is_some_and(|t| t.trash.is_none());
         let target = match key {
-            Key::Left => index.and_then(|i| i.checked_sub(1)),
-            Key::Right => index.and_then(|i| i.checked_add(1)),
+            Key::Left => index.and_then(|i| (0..i).rev().find(free)),
+            Key::Right => {
+                index.and_then(|i| (i.saturating_add(1)..self.view.band.len()).find(free))
+            }
             Key::Enter => {
                 let path = index
                     .and_then(|i| self.view.band.get(i))
+                    .filter(|t| t.trash.is_none())
                     .map(|t| t.path.clone());
                 let commands = path.map(|p| self.show(p)).unwrap_or_default();
                 self.set_focus(Focus::Image);
@@ -4091,8 +4443,8 @@ impl Core {
                 Vec::new()
             }
             Key::Enter => self.write_rotation(),
-            Key::X => self.trash(),
-            Key::U => self.undo_trash(),
+            Key::D => self.trash(),
+            Key::U => self.undo_last(),
             Key::C => self.copy(),
             Key::Space => self.toggle_play(),
             Key::M => self.toggle_mute(),
@@ -4108,6 +4460,9 @@ impl Core {
     /// files shows so and opens the dir column, focused. Nothing to trash
     /// before the folder is listed.
     fn trash(&mut self) -> Vec<Command> {
+        if self.read_only(self.current.clone()) {
+            return Vec::new();
+        }
         let (Some(path), Some(dir), Some(listing)) = (
             self.current.clone(),
             self.dir.clone(),
@@ -4159,26 +4514,10 @@ impl Core {
         vec![command]
     }
 
-    /// `Shift`+`c`: the file shown, or selected in the overview, goes on the
-    /// clipboard as a file, unedited.
-    pub(super) fn copy_file(&mut self) -> Vec<Command> {
-        let path = if self.view.overview.is_some() {
-            self.selected_path()
-        } else {
-            self.current.clone()
-        };
-        let Some(path) = path else {
-            return Vec::new();
-        };
-        self.view.key_line.notice = None;
-        self.view.copy_error = None;
-        vec![Command::CopyFile(path)]
-    }
-
     /// A trashed file is gone from the folder and the overview for good. A
     /// file that could not be trashed is back in navigation, and the failure
     /// is shown, after any
-    /// other of the same `x`.
+    /// other of the same `d`.
     fn trashed(&mut self, path: &Path, result: Result<(), String>) -> Vec<Command> {
         self.trashing.remove(path);
         if let Err(message) = result {
@@ -4197,7 +4536,7 @@ impl Core {
                 Some(before) => format!("{before}\n{message}"),
                 None => message,
             });
-            return [commands, self.undo_arrived()].concat();
+            return [commands, self.undo_arrived(), self.refresh()].concat();
         }
         if let Some(files) = &mut self.all_files {
             files.retain(|f| f != path);
@@ -4210,6 +4549,8 @@ impl Core {
             commands.extend(self.folder_listed(&dir, Ok(files)));
         }
         commands.extend(self.undo_arrived());
+        // The band loses the thumb that waited there with its bin.
+        commands.extend(self.refresh());
         commands
     }
 
@@ -4228,9 +4569,18 @@ impl Core {
             .filter(|f| self.trashing.contains(*f))
             .cloned()
             .collect();
+        let arrived: Vec<PathBuf> = files
+            .iter()
+            .filter(|f| !self.trashing.contains(*f))
+            .cloned()
+            .collect();
+        self.overview_restoring(&arrived);
         self.overview_coming_back(&on_the_way);
         self.undo_waiting = Some(files);
-        self.undo_arrived()
+        let mut commands = self.undo_arrived();
+        // The band shows what is coming back.
+        commands.extend(self.refresh());
+        commands
     }
 
     /// Puts back the trashing `u` waits for once none of its files is on its
@@ -4241,7 +4591,10 @@ impl Core {
             .as_ref()
             .is_some_and(|files| files.iter().all(|f| !self.trashing.contains(f)));
         match self.undo_waiting.take_if(|_| arrived) {
-            Some(files) if !files.is_empty() => vec![Command::Restore(files)],
+            Some(files) if !files.is_empty() => {
+                self.restoring.extend(files.iter().cloned());
+                vec![Command::Restore(files)]
+            }
             _ => Vec::new(),
         }
     }
@@ -4249,9 +4602,15 @@ impl Core {
     /// Files are back from the trash: the first shows in its folder, which is
     /// read anew so it is back in navigation. A failure is shown.
     fn restored(&mut self, paths: Vec<PathBuf>, result: Result<(), String>) -> Vec<Command> {
+        for path in &paths {
+            self.restoring.remove(path);
+        }
         if let Err(message) = result {
             self.view.trash_error = Some(message);
-            return self.overview_not_back(&paths);
+            let mut commands = self.overview_not_back(&paths);
+            // The empty frame leaves the band.
+            commands.extend(self.refresh());
+            return commands;
         }
         let Some(first) = paths.first().cloned() else {
             return Vec::new();
@@ -4281,6 +4640,16 @@ impl Core {
         (self.writing.as_ref() != Some(path) && !self.plays_video()).then_some(path)
     }
 
+    /// True when `path` lies inside an archive, where nothing changes files;
+    /// the key line then says so.
+    pub(super) fn read_only(&mut self, path: Option<PathBuf>) -> bool {
+        let inside = path.is_some_and(|path| unpack::inside(&path));
+        if inside {
+            self.view.key_line.notice = Some(Notice::ReadOnly);
+        }
+        inside
+    }
+
     /// Turns the image on screen only, keeping the image point in the middle
     /// of the viewport there.
     fn rotate(&mut self, turn: fn(Rotation) -> Rotation) {
@@ -4307,6 +4676,9 @@ impl Core {
         let Some(path) = self.rotatable().cloned() else {
             return Vec::new();
         };
+        if self.read_only(Some(path.clone())) {
+            return Vec::new();
+        }
         self.writing = Some(path.clone());
         self.view.rotation_error = None;
         vec![Command::WriteRotation {
@@ -4591,7 +4963,9 @@ impl Core {
     /// its missing neighbours are asked for.
     fn refresh(&mut self) -> Vec<Command> {
         let window = self.window();
-        self.cache.retain(|p, _| window.contains(p));
+        // A file on its way to the trash keeps its picture for the band.
+        self.cache
+            .retain(|p, _| window.contains(p) || self.trashing.contains(p));
         let (keep, cancel): (BTreeSet<PathBuf>, BTreeSet<PathBuf>) =
             std::mem::take(&mut self.decoding)
                 .into_iter()
@@ -4608,23 +4982,72 @@ impl Core {
                 }
             }
         }
-        self.band = window
-            .into_iter()
-            .map(|path| {
-                let cached = self.cache.get(&path);
-                Thumb {
-                    image: cached.and_then(|r| r.as_ref().ok()).cloned(),
-                    loading: cached.is_none(),
-                    current: self.current.as_ref() == Some(&path),
-                    path,
-                    animated: false,
-                    images: 1,
-                    video: false,
-                    motion: None,
-                }
-            })
-            .collect();
+        let thumb = |path: PathBuf, trash: Option<TrashMark>| {
+            let cached = self.cache.get(&path);
+            Thumb {
+                image: cached.and_then(|r| r.as_ref().ok()).cloned(),
+                loading: cached.is_none() && trash.is_none(),
+                current: self.current.as_ref() == Some(&path),
+                path,
+                animated: false,
+                images: 1,
+                video: false,
+                motion: None,
+                trash,
+            }
+        };
+        let mut band: Vec<Thumb> = window.into_iter().map(|p| thumb(p, None)).collect();
+        for (path, mark) in self.between(&band) {
+            let name = folder::file_name(&path);
+            let at = band
+                .iter()
+                .position(|t| folder::natural_cmp(&folder::file_name(&t.path), &name).is_gt())
+                .unwrap_or(band.len());
+            band.insert(at, thumb(path, Some(mark)));
+        }
+        self.band = band;
         commands
+    }
+
+    /// The files of the current folder between their place and the trash
+    /// that belong among the thumbs of `band`, each with its mark: on its
+    /// way, coming back once it has arrived, or an empty frame while the
+    /// trash puts it back. A Live Photo's MOV has no thumb of its own.
+    fn between(&self, band: &[Thumb]) -> Vec<(PathBuf, TrashMark)> {
+        let (Some(first), Some(last)) = (band.first(), band.last()) else {
+            return Vec::new();
+        };
+        let waiting = self.undo_waiting.as_deref().unwrap_or_default();
+        let going = self.trashing.iter().map(|path| {
+            let mark = if waiting.contains(path) {
+                TrashMark::ComingBack
+            } else {
+                TrashMark::Going
+            };
+            (path.clone(), mark)
+        });
+        let back = self
+            .restoring
+            .iter()
+            .map(|path| (path.clone(), TrashMark::Restoring));
+        let marked: Vec<(PathBuf, TrashMark)> = going.chain(back).collect();
+        let paths: Vec<PathBuf> = marked.iter().map(|(path, _)| path.clone()).collect();
+        let movs = folder::live_photos(&paths);
+        // The window reaches the folder's first or last file: nothing is cut
+        // off on that side.
+        let from_start = self.files.first() == Some(&first.path);
+        let to_end = self.files.last() == Some(&last.path);
+        let name = |path: &Path| folder::file_name(path);
+        marked
+            .into_iter()
+            .filter(|(path, _)| {
+                path.parent() == self.dir.as_deref()
+                    && !movs.values().any(|mov| mov == path)
+                    && !band.iter().any(|t| t.path == *path)
+                    && (from_start || folder::natural_cmp(&name(path), &name(&first.path)).is_gt())
+                    && (to_end || folder::natural_cmp(&name(path), &name(&last.path)).is_lt())
+            })
+            .collect()
     }
 }
 

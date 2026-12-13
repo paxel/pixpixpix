@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use super::{Command, Core, Screen};
-use crate::folder;
 use crate::metadata::{self, Field, Metadata, Strip};
+use crate::{folder, unpack};
 
 /// What the metadata view shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +99,10 @@ impl Core {
 
     /// `Return` in the capture date field: a changed, valid date is written.
     pub(super) fn date_entered(&mut self) -> Vec<Command> {
+        let about = self.info.as_ref().and_then(|i| i.path.clone());
+        if self.read_only(about) {
+            return Vec::new();
+        }
         let Some(info) = self.info.as_mut().filter(|i| !i.writing) else {
             return Vec::new();
         };
@@ -164,6 +168,7 @@ impl Core {
             && self.view.overview.is_none()
             && self.writing.as_ref() != Some(path);
         (has && free
+            && !unpack::inside(path)
             && info.path.as_ref() == Some(path)
             && self.current.as_ref() == Some(path)
             && !folder::is_video(path))
@@ -173,6 +178,9 @@ impl Core {
     /// "Remove location" or "Remove all EXIF": the save dialog asks where
     /// the file goes.
     pub(super) fn remove_metadata(&mut self, strip: Strip) {
+        if self.view.overview.is_none() && self.read_only(self.current.clone()) {
+            return;
+        }
         if let Some(path) = self.strippable(strip) {
             self.open_strip(path, strip);
         }

@@ -7,6 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{self, AtomicBool};
 
+use crate::{archive, unpack};
+
 /// Extensions of the image formats pixpixpix opens, lower case.
 pub const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jpe", "png", "gif", "webp", "bmp", "tif", "tiff", "mpo",
@@ -159,8 +161,12 @@ pub fn is_dot(path: &Path) -> bool {
 }
 
 /// The media files directly in `dir`, in natural order. Dot files are skipped
-/// unless `dots` is set.
+/// unless `dots` is set. An archive, and a folder inside one, is listed like
+/// a folder on disk.
 pub fn list_media(dir: &Path, dots: bool) -> io::Result<Vec<PathBuf>> {
+    if let Some(listed) = unpack::list_media(dir, dots) {
+        return listed;
+    }
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -177,13 +183,20 @@ pub fn list_media(dir: &Path, dots: bool) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// The subfolders directly in `dir`, in natural order. Dot folders are skipped
-/// unless `dots` is set; symlinks to folders count as folders.
+/// The subfolders directly in `dir`, in natural order, the archives in it
+/// among them. Dot folders are skipped unless `dots` is set; symlinks to
+/// folders count as folders. An archive, and a folder inside one, is listed
+/// like a folder on disk.
 pub fn list_dirs(dir: &Path, dots: bool) -> io::Result<Vec<PathBuf>> {
+    if let Some(listed) = unpack::list_dirs(dir, dots) {
+        return listed;
+    }
     let mut dirs = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if (dots || !is_dot(&path)) && path.is_dir() {
+        if (dots || !is_dot(&path))
+            && (path.is_dir() || (archive::is_archive(&path) && path.is_file()))
+        {
             dirs.push(path);
         }
     }
@@ -201,6 +214,11 @@ pub fn first_media(dir: &Path) -> io::Result<Option<PathBuf>> {
 /// folder that has media files and those files in natural order. Dot files
 /// and dot folders are skipped unless `dots` is set, symlinked folders are not
 /// followed and unreadable ones are passed over. False once `cancel` is set.
+///
+/// Archives are walked like folders. An archive inside an archive below
+/// `root` is not read: `found` gets it without files, to be scanned as a
+/// root of its own when it is wanted. An archive protected by a password
+/// comes without files too.
 pub fn scan(
     root: &Path,
     dots: bool,
@@ -212,25 +230,39 @@ pub fn scan(
         if cancel.load(atomic::Ordering::Relaxed) {
             return false;
         }
-        if let Ok(files) = list_media(&dir, dots)
-            && !files.is_empty()
-        {
-            found(dir.clone(), files);
+        if dir != root && archive::is_archive(&dir) && unpack::inside(&dir) {
+            found(dir, Vec::new());
+            continue;
+        }
+        match list_media(&dir, dots) {
+            Ok(files) if !files.is_empty() => found(dir.clone(), files),
+            // An archive protected by a password is told, without files.
+            Err(_) if unpack::is_protected(&dir) => {
+                found(dir, Vec::new());
+                continue;
+            }
+            _ => {}
         }
         stack.extend(real_subfolders(&dir, dots).into_iter().rev());
     }
     true
 }
 
-/// The subfolders of `dir` that are no symlinks, in natural order; none when
-/// it cannot be read.
+/// The subfolders of `dir` that are no symlinks, the archives in it among
+/// them, in natural order; none when it cannot be read.
 fn real_subfolders(dir: &Path, dots: bool) -> Vec<PathBuf> {
+    if let Some(listed) = unpack::list_dirs(dir, dots) {
+        return listed.unwrap_or_default();
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut dirs: Vec<PathBuf> = entries
         .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| {
+            e.file_type()
+                .is_ok_and(|t| t.is_dir() || (t.is_file() && archive::is_archive(&e.path())))
+        })
         .map(|e| e.path())
         .filter(|p| dots || !is_dot(p))
         .collect();

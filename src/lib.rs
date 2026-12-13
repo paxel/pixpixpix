@@ -2,6 +2,7 @@
 
 pub mod annotate;
 pub mod app;
+pub mod archive;
 pub mod associations;
 pub mod awake;
 pub mod clipboard;
@@ -22,6 +23,7 @@ pub mod metadata;
 pub mod motion;
 pub mod mpv;
 pub mod multi;
+pub mod paste;
 pub mod report;
 pub mod rotate;
 pub mod settings;
@@ -31,6 +33,7 @@ pub mod tracks;
 pub mod trash;
 pub mod turbojpeg;
 pub mod ui;
+pub mod unpack;
 pub mod video;
 pub mod watch;
 

@@ -4,7 +4,7 @@
 //! it through XWayland. On macOS both go on the general pasteboard.
 
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use image::{DynamicImage, ImageFormat, RgbaImage};
 
@@ -24,16 +24,30 @@ pub struct Content {
     pub gnome_files: String,
     /// Plain text, for an error report.
     pub text: String,
+    /// The files are to be moved by whoever pastes them, not copied; KDE's
+    /// file managers read this from a format of its own.
+    pub cut: bool,
 }
 
 /// The clipboard content for the file at `path` itself, for file managers.
 pub fn file_content(path: &Path) -> Result<Content, String> {
-    let uri = file_uri(path)?;
+    files_content(&[path.to_path_buf()], false)
+}
+
+/// The clipboard content for the files at `paths`, for file managers: to
+/// be moved by the paste when `cut`, else copied.
+pub fn files_content(paths: &[PathBuf], cut: bool) -> Result<Content, String> {
+    let uris = paths
+        .iter()
+        .map(|path| file_uri(path))
+        .collect::<Result<Vec<String>, String>>()?;
+    let action = if cut { "cut" } else { "copy" };
     Ok(Content {
         png: Vec::new(),
-        uri_list: format!("{uri}\r\n"),
-        gnome_files: format!("copy\n{uri}"),
+        uri_list: uris.iter().map(|uri| format!("{uri}\r\n")).collect(),
+        gnome_files: format!("{action}\n{}", uris.join("\n")),
         text: String::new(),
+        cut,
     })
 }
 
@@ -93,6 +107,15 @@ impl Clipboard {
             .map_err(|e| format!("Cannot copy {}: {e}", folder::file_name(path)))
     }
 
+    /// Puts the files at `paths` on the clipboard, for pasting into a file
+    /// manager, which moves them when `cut`. The error is meant to be shown
+    /// to the user as is.
+    pub fn copy_files(&mut self, paths: &[PathBuf], cut: bool) -> Result<(), String> {
+        files_content(paths, cut)
+            .and_then(|content| self.set(content))
+            .map_err(|e| format!("Cannot copy the collected files: {e}"))
+    }
+
     /// Puts only `image` on the clipboard: the picture as shown, or an
     /// export. The error is meant to be shown to the user as is.
     pub fn copy_pixels(&mut self, image: &DecodedImage) -> Result<(), String> {
@@ -102,6 +125,7 @@ impl Clipboard {
                 uri_list: String::new(),
                 gnome_files: String::new(),
                 text: String::new(),
+                cut: false,
             })
             .and_then(|content| self.set(content))
             .map_err(|e| format!("Cannot copy the image: {e}"))
@@ -115,6 +139,7 @@ impl Clipboard {
             uri_list: String::new(),
             gnome_files: String::new(),
             text: text.to_owned(),
+            cut: false,
         })
         .map_err(|e| format!("Cannot copy the text: {e}"))
     }
@@ -174,6 +199,7 @@ mod x11 {
             PNG: b"image/png",
             URI_LIST: b"text/uri-list",
             GNOME_FILES: b"x-special/gnome-copied-files",
+            KDE_CUT: b"application/x-kde-cutselection",
             UTF8_STRING,
             TEXT_PLAIN: b"text/plain;charset=utf-8",
         }
@@ -254,6 +280,15 @@ mod x11 {
                 (atoms.PNG, content.png),
                 (atoms.URI_LIST, content.uri_list.into_bytes()),
                 (atoms.GNOME_FILES, content.gnome_files.into_bytes()),
+                // KDE's file managers move the files only when told so here.
+                (
+                    atoms.KDE_CUT,
+                    if content.cut {
+                        b"1".to_vec()
+                    } else {
+                        Vec::new()
+                    },
+                ),
                 (atoms.UTF8_STRING, content.text.clone().into_bytes()),
                 (atoms.TEXT_PLAIN, content.text.into_bytes()),
             ]

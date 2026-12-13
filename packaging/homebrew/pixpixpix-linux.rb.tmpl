@@ -60,14 +60,14 @@ class Pixpixpix < Formula
     <<~EOS
       pixpixpix loads some libraries from your distribution on first need:
       libturbojpeg for lossless JPEG turns, libheif for HEIC/HEIF and AVIF,
-      libmpv for videos. To install them:
+      libmpv for videos, libarchive for archives. To install them:
 
         Fedora:
-          sudo dnf install mpv-libs libheif turbojpeg
+          sudo dnf install mpv-libs libheif turbojpeg libarchive
         Debian, Ubuntu:
-          sudo apt install libmpv2 libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libturbojpeg
+          sudo apt install libmpv2 libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libturbojpeg libarchive13t64
         Arch:
-          sudo pacman -S mpv libheif libjpeg-turbo
+          sudo pacman -S mpv libheif libjpeg-turbo libarchive
 
       The install puts pixpixpix into your application menu and into "Open with"
       for images and videos, under ~/.local/share; it never becomes the default app.

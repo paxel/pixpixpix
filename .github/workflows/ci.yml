@@ -23,12 +23,12 @@ env:
 
 jobs:
   vulns:
-    uses: paxel/gates/.github/workflows/vulns.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
+    uses: paxel/gates/.github/workflows/vulns.yml@a013f8be12f5a9be272ab306b5643f3fb2d7604f # v1.6.2
 
   rust:
-    uses: paxel/gates/.github/workflows/rust.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
+    uses: paxel/gates/.github/workflows/rust.yml@a013f8be12f5a9be272ab306b5643f3fb2d7604f # v1.6.2
     with:
-      apt-packages: libturbojpeg libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libmpv2
+      apt-packages: libturbojpeg libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libmpv2 libarchive13t64
       # The helper processes the tests start write their profile on the way out; without the
       # delay tarpaulin merges a profile still being written and fails on it.
       coverage: rust --post-test-delay 2
@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@9522411a9bce8484da960823fc2f46e52f981f71 # 1.100.0 branch
+      - uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100.1 branch
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -57,7 +57,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libturbojpeg libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libmpv2
+            libturbojpeg libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libmpv2 libarchive13t64
       - name: Native libraries (macOS)
         if: runner.os == 'macOS'
         env:
@@ -80,6 +80,6 @@ jobs:
 
   sonar:
     needs: rust
-    uses: paxel/gates/.github/workflows/sonar.yml@dbf6f6086174ef97fe465d3ffee31bf3985f5b81 # v1.4.1
+    uses: paxel/gates/.github/workflows/sonar.yml@a013f8be12f5a9be272ab306b5643f3fb2d7604f # v1.6.2
     secrets:
       sonar-token: ${{ secrets.SQ_TOKEN }}

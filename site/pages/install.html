@@ -8,16 +8,16 @@ way to install it; every way gives you the <code>pixpixpix</code> command and it
 formula from the tap, not the whole tap (see Homebrew's
 <a href="https://docs.brew.sh/Tap-Trust">Tap Trust</a>).</p>
 <pre><code>brew install paxel/tap/pixpixpix</code></pre>
-<p>It puts pixpixpix into the application menu and into "Open with" for images and videos, never
+<p>It puts pixpixpix into the application menu and into "Open with" for images, videos and archives, never
 as the default app. The <a href="formats.html#native-libraries">native libraries</a> for videos,
-HEIC/AVIF and lossless JPEG turns come from your distribution, not from Homebrew, whose libraries
+HEIC/AVIF, lossless JPEG turns and archives come from your distribution, not from Homebrew, whose libraries
 pixpixpix does not look for on Linux:</p>
 <pre><code># Fedora
-sudo dnf install mpv-libs libheif turbojpeg
+sudo dnf install mpv-libs libheif turbojpeg libarchive
 # Debian, Ubuntu
-sudo apt install libmpv2 libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libturbojpeg
+sudo apt install libmpv2 libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libturbojpeg libarchive13t64
 # Arch
-sudo pacman -S mpv libheif libjpeg-turbo</code></pre>
+sudo pacman -S mpv libheif libjpeg-turbo libarchive</code></pre>
 <p>For phone videos on Fedora, also see <a href="formats.html#phone-videos-on-fedora">Phone videos
 on Fedora</a>.</p>
 
@@ -25,15 +25,15 @@ on Fedora</a>.</p>
 <p>The cask installs <code>pixpixpix.app</code> with libmpv bundled, plus the
 <code>pixpixpix</code> and <code>pix3</code> commands:</p>
 <pre><code>brew install --cask paxel/tap/pixpixpix</code></pre>
-<p>The cask brings libheif and jpeg-turbo, for HEIC/AVIF and lossless JPEG turns, with it, so
-there is nothing else to install.</p>
+<p>The cask brings libheif and jpeg-turbo, for HEIC/AVIF and lossless JPEG turns, with it, and
+archives are read with the libarchive of macOS, so there is nothing else to install.</p>
 <p>The app is not signed, so macOS blocks its first start: allow it once in System Settings &gt;
 Privacy &amp; Security &gt; "Open Anyway", or run
 <code>xattr -dr com.apple.quarantine /Applications/pixpixpix.app</code>.</p>
 
 <h2>Flatpak on Linux</h2>
-<p>Each release carries a Flatpak bundle for x86_64 and aarch64, with libmpv, libheif and
-libturbojpeg included. This installs the latest one for the current user:</p>
+<p>Each release carries a Flatpak bundle for x86_64 and aarch64, with libmpv, libheif,
+libturbojpeg and libarchive included. This installs the latest one for the current user:</p>
 <pre><code>curl -fsSL https://raw.githubusercontent.com/paxel/pixpixpix/summer/packaging/flatpak/install.sh | sh</code></pre>
 <p>It needs <code>flatpak</code> and <code>curl</code>. The script adds the Flathub remote
 (<code>--user</code>, if it is not there yet) only for the runtime, installs the bundle with

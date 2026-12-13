@@ -167,7 +167,7 @@ fn what_is_no_time_stays_in_the_field_marked() {
 fn the_field_takes_every_key_and_escape_closes_it() {
     let mut core = browsing();
     shift(&mut core, Key::G);
-    for key in [Key::X, Key::Space, Key::G, Key::Right, Key::F] {
+    for key in [Key::D, Key::Space, Key::G, Key::Right, Key::F] {
         assert_eq!(press(&mut core, key), [], "{key:?}");
     }
     assert!(field(&core).is_some());

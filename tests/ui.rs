@@ -345,6 +345,32 @@ fn column_open() -> Harness<'static, State> {
     h
 }
 
+#[test]
+fn an_archive_shows_among_the_folders_with_its_full_file_name() {
+    let mut h = column_open();
+    h.state_mut().core.handle(Event::DirsListed {
+        dir: PathBuf::from("/"),
+        result: Ok(vec![
+            PathBuf::from("/Holiday.cbz"),
+            PathBuf::from("/p"),
+            PathBuf::from("/q"),
+        ]),
+    });
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Holiday.cbz (archive)");
+    h.get_by_role_and_label(Role::Button, "q");
+    // One protected by a password says so.
+    h.state_mut().core.handle(Event::ArchivesProtected {
+        dir: PathBuf::from("/"),
+        archives: vec![PathBuf::from("/Holiday.cbz")],
+    });
+    h.run();
+    h.get_by_role_and_label(
+        Role::Button,
+        "Holiday.cbz (archive, protected by a password)",
+    );
+}
+
 fn folder_toggled(h: &Harness<'_, State>, name: &str) -> Option<Toggled> {
     h.get_by_role_and_label(Role::Button, name)
         .accesskit_node()
@@ -853,12 +879,12 @@ fn enter_writes_the_rotation_and_a_failure_shows_in_the_key_line() {
 }
 
 #[test]
-fn x_reaches_the_core_and_a_failure_shows_in_the_key_line() {
+fn d_reaches_the_core_and_a_failure_shows_in_the_key_line() {
     let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
     h.run();
-    h.get_by_label("X");
+    h.get_by_label("D");
     h.get_by_label("trash");
-    h.key_press(egui::Key::X);
+    h.key_press(egui::Key::D);
     h.run();
     assert_eq!(
         h.state().commands.first(),
@@ -873,13 +899,42 @@ fn x_reaches_the_core_and_a_failure_shows_in_the_key_line() {
 }
 
 #[test]
+fn quitting_while_the_trash_is_busy_says_so() {
+    let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
+    h.run();
+    h.key_press(egui::Key::D);
+    h.run();
+    h.state_mut().core.handle(Event::CloseRequested);
+    h.run();
+    h.get_by_label("Finishing the trash…");
+}
+
+#[test]
+fn the_band_draws_the_bin_states_of_a_file() {
+    let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
+    h.run();
+    h.key_press(egui::Key::D);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "a.jpg, on its way to the trash");
+    h.key_press(egui::Key::U);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "a.jpg, coming back from the trash");
+    h.state_mut().core.handle(Event::Trashed {
+        path: PathBuf::from("/p/a.jpg"),
+        result: Ok(()),
+    });
+    h.run();
+    h.get_by_role_and_label(Role::Button, "a.jpg, an empty frame until it is back");
+}
+
+#[test]
 fn c_reaches_the_core_and_the_outcome_shows_in_the_key_line() {
     let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
     h.run();
     h.get_by_label("C");
-    h.get_by_label("Shift+C");
+    h.get_by_label("Shift+C/X");
     h.get_by_label("copy picture");
-    h.get_by_label("copy file");
+    h.get_by_label("collect to copy/move");
     h.key_press(egui::Key::R);
     h.key_press(egui::Key::C);
     h.run();
@@ -894,7 +949,10 @@ fn c_reaches_the_core_and_the_outcome_shows_in_the_key_line() {
     h.run();
     assert_eq!(
         h.state().commands.last(),
-        Some(&Command::CopyFile(PathBuf::from("/p/a.jpg")))
+        Some(&Command::CopyFiles {
+            paths: vec![PathBuf::from("/p/a.jpg")],
+            cut: false,
+        })
     );
     h.state_mut().core.handle(Event::Copied(Ok(())));
     h.run();
@@ -1202,6 +1260,57 @@ fn overview_section(h: &mut Harness<'static, State>, scan: u64, dir: &str, files
 }
 
 #[test]
+fn an_unread_archive_section_says_so_and_asks_to_be_read_when_it_shows() {
+    let (mut h, scan) = overview_open();
+    let scan = scan.unwrap();
+    overview_section(&mut h, scan, "/p", &["/p/a.jpg".into()]);
+    overview_section(&mut h, scan, "/p/c.cbz", &["/p/c.cbz/1.jpg".into()]);
+    h.state_mut().commands.clear();
+    overview_section(&mut h, scan, "/p/c.cbz/in.zip", &[]);
+    h.get_by_label("c.cbz");
+    h.get_by_label("c.cbz/in.zip (archive, reading…)");
+    h.run();
+    let asked: Vec<&Command> = h
+        .state()
+        .commands
+        .iter()
+        .filter(|c| matches!(c, Command::ScanSection { .. }))
+        .collect();
+    assert_eq!(
+        asked,
+        [&Command::ScanSection {
+            scan,
+            dir: PathBuf::from("/p/c.cbz/in.zip"),
+            dots: false
+        }]
+    );
+    let dir = PathBuf::from("/p/c.cbz/in.zip");
+    h.state_mut().core.handle(Event::SectionFilled {
+        scan,
+        dir: dir.clone(),
+        found: vec![(dir.clone(), vec![dir.join("x.jpg")])],
+    });
+    h.run();
+    h.get_by_label("c.cbz/in.zip");
+    h.get_by_role_and_label(Role::Label, "x.jpg");
+}
+
+#[test]
+fn a_protected_archive_section_says_so() {
+    let (mut h, scan) = overview_open();
+    let scan = scan.unwrap();
+    overview_section(&mut h, scan, "/p", &["/p/a.jpg".into()]);
+    overview_section(&mut h, scan, "/p/secret.7z", &[]);
+    h.get_by_label("secret.7z (protected by a password)");
+    assert!(
+        !h.state()
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::ScanSection { .. }))
+    );
+}
+
+#[test]
 fn g_replaces_image_and_band_by_sections_of_named_placeholders() {
     let (mut h, scan) = overview_open();
     let scan = scan.unwrap();
@@ -1244,7 +1353,7 @@ fn a_tile_on_its_way_to_the_trash_is_drawn_with_a_bin_until_it_is_there() {
         "/p",
         &["/p/a.jpg".into(), "/p/b.jpg".into()],
     );
-    h.key_press(egui::Key::X);
+    h.key_press(egui::Key::D);
     h.run();
     h.get_by_role_and_label(Role::Button, "a.jpg, on its way to the trash");
     h.state_mut().core.handle(Event::Trashed {
@@ -1257,6 +1366,27 @@ fn a_tile_on_its_way_to_the_trash_is_drawn_with_a_bin_until_it_is_there() {
 }
 
 #[test]
+fn u_draws_an_empty_frame_for_the_file_coming_back() {
+    let (mut h, scan) = overview_open();
+    overview_section(
+        &mut h,
+        scan.unwrap(),
+        "/p",
+        &["/p/a.jpg".into(), "/p/b.jpg".into()],
+    );
+    h.key_press(egui::Key::D);
+    h.run();
+    h.state_mut().core.handle(Event::Trashed {
+        path: PathBuf::from("/p/a.jpg"),
+        result: Ok(()),
+    });
+    h.run();
+    h.key_press(egui::Key::U);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "a.jpg, an empty frame until it is back");
+}
+
+#[test]
 fn u_while_the_file_is_on_its_way_draws_the_tile_coming_back() {
     let (mut h, scan) = overview_open();
     overview_section(
@@ -1265,7 +1395,7 @@ fn u_while_the_file_is_on_its_way_draws_the_tile_coming_back() {
         "/p",
         &["/p/a.jpg".into(), "/p/b.jpg".into()],
     );
-    h.key_press(egui::Key::X);
+    h.key_press(egui::Key::D);
     h.run();
     h.key_press(egui::Key::U);
     h.run();
@@ -2253,15 +2383,26 @@ fn a_clickable_key_under_the_pointer_shows_a_hand() {
 }
 
 #[test]
-fn copy_file_has_its_own_clickable_hint() {
+fn collecting_has_a_hint_with_a_clickable_key_for_each_mark() {
     let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg"]));
     h.run();
-    let rect = h.get_by_label("copy file").rect();
-    click_at(&mut h, rect.center());
+    h.get_by_label("collect to copy/move");
+    let rect = h.get_by_label("Shift+C/X").rect();
+    // The left end is `Shift+C`, the right end `X`.
+    click_at(&mut h, egui::pos2(rect.min.x + 3.0, rect.center().y));
     assert_eq!(
         h.state().commands.last(),
-        Some(&Command::CopyFile(PathBuf::from("/p/a.jpg")))
+        Some(&Command::CopyFiles {
+            paths: vec![PathBuf::from("/p/a.jpg")],
+            cut: false,
+        })
     );
+    assert_eq!(h.state().core.view().collection.len(), 1);
+    // The note about it moved the key line.
+    let rect = h.get_by_label("Shift+C/X").rect();
+    click_at(&mut h, egui::pos2(rect.max.x - 3.0, rect.center().y));
+    let collection = &h.state().core.view().collection;
+    assert_eq!(collection[0].mark, pixpixpix::core::Fate::Move);
 }
 
 #[test]
@@ -2590,7 +2731,7 @@ fn the_question_before_trashing_a_folder_answers_by_click() {
     });
     let mut h = harness(core);
     h.run();
-    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::X);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::D);
     h.run();
     h.get_by_label("Trash the 1 file in \u{201c}p\u{201d}?");
     h.state_mut().commands.clear();
@@ -2670,4 +2811,82 @@ fn a_click_on_an_arrow_of_the_move_hint_moves_the_picture() {
     let zoom = h.state().core.view().zoom;
     assert!(zoom.center_y > 0.5, "{zoom:?}");
     assert!((zoom.center_x - 0.5).abs() < 1e-4, "{zoom:?}");
+}
+
+#[test]
+fn the_collection_shows_in_a_pane_only_while_it_holds_files() {
+    let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
+    h.run();
+    assert!(h.query_by_label("Collection · 1 file").is_none());
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::C);
+    h.run();
+    h.get_by_label("Collection · 1 file");
+    assert_eq!(folder_toggled(&h, "a.jpg, to copy"), Some(Toggled::False));
+    h.key_press(egui::Key::ArrowRight);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::X);
+    h.run();
+    h.get_by_label("Collection · 2 files");
+    h.get_by_role_and_label(Role::Button, "b.jpg, to move");
+    // `v` gives it the focus, on the first file; the key line follows.
+    h.key_press(egui::Key::V);
+    h.run();
+    assert_eq!(folder_toggled(&h, "a.jpg, to copy"), Some(Toggled::True));
+    h.get_by_label("take out");
+    h.get_by_label("empty the collection");
+    // A click picks another file.
+    let rect = h
+        .get_by_role_and_label(Role::Button, "b.jpg, to move")
+        .rect();
+    assert!(rect.max.x < 800.0 && rect.max.y < 600.0, "{rect:?}");
+    click_at(&mut h, rect.center());
+    assert_eq!(h.state().core.view().collection_selected, Some(1));
+    h.key_press(egui::Key::Y);
+    h.run();
+    h.get_by_label("Collection · 1 file");
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Y);
+    h.run();
+    assert!(h.query_by_label("Collection · 1 file").is_none());
+    assert!(
+        h.query_by_role_and_label(Role::Button, "a.jpg, to copy")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_taken_name_in_a_paste_is_asked_about_in_a_dialog() {
+    use pixpixpix::core::ClashChoice;
+    use pixpixpix::paste::{Clash, Outcome};
+
+    let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::C);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::V);
+    h.run();
+    h.state_mut().core.handle(Event::Pasted {
+        dir: PathBuf::from("/p"),
+        outcomes: vec![(PathBuf::from("/p/a.jpg"), Outcome::Clash)],
+    });
+    h.run();
+    h.get_by_label("\u{201c}a.jpg\u{201d} is already in \u{201c}p\u{201d}");
+    h.get_by_label("skip");
+    h.get_by_role_and_label(Role::Button, "Replace");
+    h.get_by_role_and_label(Role::Button, "Skip");
+    h.get_by_role_and_label(Role::Button, "Rename").click();
+    h.run();
+    assert!(h.state().commands.contains(&Command::Paste {
+        items: vec![(PathBuf::from("/p/a.jpg"), pixpixpix::core::Fate::Copy)],
+        dir: PathBuf::from("/p"),
+        clash: Clash::Rename,
+    }));
+    assert!(h.query_by_role_and_label(Role::Button, "Rename").is_none());
+    let _ = ClashChoice::Skip;
+    // What failed shows where the other errors do.
+    h.state_mut().core.handle(Event::Pasted {
+        dir: PathBuf::from("/p"),
+        outcomes: vec![(
+            PathBuf::from("/p/a.jpg"),
+            Outcome::Failed("Cannot copy a.jpg: no room".to_owned()),
+        )],
+    });
+    h.run();
+    h.get_by_label("Cannot copy a.jpg: no room");
 }

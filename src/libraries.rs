@@ -8,10 +8,10 @@ use std::process::ExitCode;
 
 use crate::core::LibraryStatus;
 use crate::helper::{self, Reader, Writer};
-use crate::{heif, mpv, turbojpeg};
+use crate::{archive, heif, mpv, turbojpeg};
 
 /// The libraries, their use and how to install them on this system.
-const LIBRARIES: [(&str, &str, &str); 3] = if cfg!(target_os = "macos") {
+const LIBRARIES: [(&str, &str, &str); 4] = if cfg!(target_os = "macos") {
     [
         ("libmpv", "videos", "brew install mpv"),
         ("libheif", "HEIC/HEIF and AVIF", "brew install libheif"),
@@ -19,6 +19,11 @@ const LIBRARIES: [(&str, &str, &str); 3] = if cfg!(target_os = "macos") {
             "libturbojpeg",
             "lossless JPEG turns",
             "brew install jpeg-turbo",
+        ),
+        (
+            "libarchive",
+            "ZIP, CBZ, 7z, RAR and CBR archives",
+            "part of macOS, or brew install libarchive",
         ),
     ]
 } else {
@@ -37,6 +42,11 @@ const LIBRARIES: [(&str, &str, &str); 3] = if cfg!(target_os = "macos") {
             "libturbojpeg",
             "lossless JPEG turns",
             "libturbojpeg on Debian or Ubuntu, turbojpeg on Fedora, libjpeg-turbo on Arch",
+        ),
+        (
+            "libarchive",
+            "ZIP, CBZ, 7z, RAR and CBR archives",
+            "libarchive13t64 on Debian or Ubuntu, libarchive on Fedora and Arch",
         ),
     ]
 };
@@ -96,10 +106,12 @@ pub fn serve() -> ExitCode {
     let mpv = mpv::load(&mpv::library_paths());
     let heif = heif::load(heif::LIBRARY_NAMES);
     let turbojpeg = turbojpeg::load(turbojpeg::LIBRARY_NAMES);
+    let archive = archive::load(archive::LIBRARY_NAMES);
     let loaded = [
         mpv.as_ref().map(drop),
         heif.as_ref().map(drop),
         turbojpeg.as_ref().map(drop),
+        archive.as_ref().map(drop),
     ];
     let mut stdout = io::stdout();
     for ((name, needed_for, hint), result) in LIBRARIES.iter().zip(loaded) {

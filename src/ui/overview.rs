@@ -4,8 +4,8 @@
 use egui::{Color32, Rect, RichText};
 
 use super::{
-    BAND_HIGHLIGHT, BROKEN_TILE, ERROR_TEXT, TEXT, Textures, fit, paint_bin, paint_motion_badge,
-    paint_play, show_status,
+    ARCHIVE_TEXT, BAND_HIGHLIGHT, BROKEN_TILE, ERROR_TEXT, PROTECTED_TEXT, TEXT, Textures, fit,
+    paint_bin, paint_motion_badge, paint_play, show_status,
 };
 use crate::core::{Event, MotionKind, Overview, Reveal, Section, Tile, TrashMark};
 use crate::folder;
@@ -158,13 +158,25 @@ pub(super) fn show_overview(
                     egui::pos2(origin.x, origin.y + top),
                     egui::vec2(width, HEADER_HEIGHT),
                 );
+                // An archive's sections show in the archive colour; one that
+                // is not read yet says so and is read now that it shows.
+                let color = if section.protected {
+                    PROTECTED_TEXT
+                } else if section.archive {
+                    ARCHIVE_TEXT
+                } else {
+                    TEXT
+                };
+                let title = if section.protected {
+                    format!("{} (protected by a password)", section.title)
+                } else if section.pending {
+                    events.push(Event::SectionShown(section.dir.clone()));
+                    format!("{} (archive, reading…)", section.title)
+                } else {
+                    section.title.clone()
+                };
                 ui.scope_builder(egui::UiBuilder::new().max_rect(header), |ui| {
-                    ui.label(
-                        RichText::new(&section.title)
-                            .color(TEXT)
-                            .strong()
-                            .size(15.0),
-                    );
+                    ui.label(RichText::new(title).color(color).strong().size(15.0));
                 });
                 let rows_top = top + HEADER_HEIGHT;
                 let first_row =
@@ -281,6 +293,16 @@ fn show_tile(
             );
             Some("error")
         }
+        // A file coming back from the trash: an empty frame until it is.
+        _ if tile.trash == Some(TrashMark::Restoring) => {
+            painter.rect_stroke(
+                area,
+                2.0,
+                egui::Stroke::new(1.0, PLACEHOLDER),
+                egui::StrokeKind::Inside,
+            );
+            None
+        }
         // A video without a first frame, libmpv missing perhaps, stays a
         // placeholder.
         _ => {
@@ -288,7 +310,9 @@ fn show_tile(
             None
         }
     };
-    let label = if tile.video {
+    let label = if tile.trash == Some(TrashMark::Restoring) {
+        None
+    } else if tile.video {
         paint_play(ui.painter(), marked.center(), side / 6.0);
         Some("video")
     } else if tile.motion == Some(MotionKind::LivePhoto) {
@@ -298,7 +322,12 @@ fn show_tile(
         label
     };
     if let Some(mark) = tile.trash {
-        paint_bin(ui.painter(), marked, mark == TrashMark::ComingBack);
+        paint_bin(
+            ui.painter(),
+            marked,
+            mark != TrashMark::Restoring,
+            mark == TrashMark::ComingBack,
+        );
     }
     if selected {
         ui.painter().rect_stroke(
@@ -320,6 +349,7 @@ fn show_tile(
     let text = match tile.trash {
         Some(TrashMark::Going) => format!("{text}, on its way to the trash"),
         Some(TrashMark::ComingBack) => format!("{text}, coming back from the trash"),
+        Some(TrashMark::Restoring) => format!("{text}, an empty frame until it is back"),
         None => text,
     };
     response.widget_info(|| {

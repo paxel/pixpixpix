@@ -11,6 +11,7 @@ need.</p>
 <tr><td>Animations</td><td>animated GIF and WebP</td></tr>
 <tr><td>Multi-image files</td><td>multi-page TIFF, MPO, multi-image HEIC/HEIF</td></tr>
 <tr><td>Through libmpv</td><td>mp4, mov, m4v, mkv, webm, avi, mts, m2ts, 3gp, wmv, flv, mpg</td></tr>
+<tr><td>Through libarchive</td><td>ZIP, CBZ, 7z, RAR and CBR archives, browsed like folders</td></tr>
 <tr><td>Moving photos</td><td>Apple Live Photos (photo plus MOV), Google and Samsung Motion Photos</td></tr>
 </tbody>
 </table>
@@ -28,18 +29,19 @@ and where.</p>
 <tr><td>libheif</td><td>HEIC/HEIF and AVIF</td><td>such files show as broken, with the reason</td></tr>
 <tr><td>libmpv</td><td>videos, Live Photos and Motion Photos</td><td>videos say libmpv is missing</td></tr>
 <tr><td>libturbojpeg</td><td>lossless JPEG turns, upright before removing EXIF</td><td>the turn or the removal is refused, naming the package to install</td></tr>
+<tr><td>libarchive</td><td>ZIP, CBZ, 7z, RAR and CBR archives</td><td>archives still show as folders; entering one says libarchive is missing</td></tr>
 </tbody>
 </table>
 <p>libheif decodes through plugins: HEIC needs its libde265 plugin and AVIF its dav1d or aom
 plugin. Some distributions package these separately. The Flatpak and the macOS app bring what they
 need; the packages per system:</p>
 <table>
-<thead><tr><th>System</th><th>libheif</th><th>libmpv</th><th>libturbojpeg</th></tr></thead>
+<thead><tr><th>System</th><th>libheif</th><th>libmpv</th><th>libturbojpeg</th><th>libarchive</th></tr></thead>
 <tbody>
-<tr><td>Debian, Ubuntu</td><td><code>libheif1 libheif-plugin-libde265 libheif-plugin-dav1d</code></td><td><code>libmpv2</code></td><td><code>libturbojpeg</code></td></tr>
-<tr><td>Fedora</td><td><code>libheif</code></td><td><code>mpv-libs</code></td><td><code>turbojpeg</code></td></tr>
-<tr><td>Arch</td><td><code>libheif</code></td><td><code>mpv</code></td><td><code>libjpeg-turbo</code></td></tr>
-<tr><td>macOS (Homebrew)</td><td><code>libheif</code></td><td><code>mpv</code></td><td><code>jpeg-turbo</code></td></tr>
+<tr><td>Debian, Ubuntu</td><td><code>libheif1 libheif-plugin-libde265 libheif-plugin-dav1d</code></td><td><code>libmpv2</code></td><td><code>libturbojpeg</code></td><td><code>libarchive13t64</code> (<code>libarchive13</code> before Debian 13 and Ubuntu 24.04)</td></tr>
+<tr><td>Fedora</td><td><code>libheif</code></td><td><code>mpv-libs</code></td><td><code>turbojpeg</code></td><td><code>libarchive</code></td></tr>
+<tr><td>Arch</td><td><code>libheif</code></td><td><code>mpv</code></td><td><code>libjpeg-turbo</code></td><td><code>libarchive</code></td></tr>
+<tr><td>macOS (Homebrew)</td><td><code>libheif</code></td><td><code>mpv</code></td><td><code>jpeg-turbo</code></td><td>part of macOS</td></tr>
 </tbody>
 </table>
 

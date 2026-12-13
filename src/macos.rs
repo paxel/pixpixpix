@@ -31,8 +31,10 @@ use crate::clipboard::Content;
 use crate::core::Event;
 use crate::menu::Item;
 
-/// Puts `content` on the general pasteboard as one item: the PNG for image
-/// apps, the file for Finder and plain text, each if there is one.
+/// Puts `content` on the general pasteboard: the PNG for image apps, the
+/// first file for Finder and plain text as one item, each if there is one,
+/// and every further file as an item of its own. Finder has no cut for
+/// files: they are always offered as copies.
 pub fn copy(content: &Content) -> Result<(), String> {
     // The clipboard thread has no pool of its own for what AppKit
     // autoreleases.
@@ -55,8 +57,8 @@ pub fn copy(content: &Content) -> Result<(), String> {
                 return Err("the pasteboard refused the text".to_owned());
             }
         }
-        let uri = content.uri_list.trim_end();
-        if !uri.is_empty() {
+        let mut uris = content.uri_list.lines().filter(|uri| !uri.is_empty());
+        if let Some(uri) = uris.next() {
             let url = NSString::from_str(uri);
             // SAFETY: as above.
             let url_type = unsafe { NSPasteboardTypeFileURL };
@@ -64,11 +66,24 @@ pub fn copy(content: &Content) -> Result<(), String> {
                 return Err("the pasteboard refused the file".to_owned());
             }
         }
+        let mut written = vec![ProtocolObject::<dyn NSPasteboardWriting>::from_retained(
+            item,
+        )];
+        for uri in uris {
+            let item = NSPasteboardItem::init(NSPasteboardItem::alloc());
+            let url = NSString::from_str(uri);
+            // SAFETY: as above.
+            let url_type = unsafe { NSPasteboardTypeFileURL };
+            if !item.setString_forType(&url, url_type) {
+                return Err("the pasteboard refused the file".to_owned());
+            }
+            written.push(ProtocolObject::<dyn NSPasteboardWriting>::from_retained(
+                item,
+            ));
+        }
         let pasteboard = NSPasteboard::generalPasteboard();
         pasteboard.clearContents();
-        let items = NSArray::from_retained_slice(&[
-            ProtocolObject::<dyn NSPasteboardWriting>::from_retained(item),
-        ]);
+        let items = NSArray::from_retained_slice(&written);
         if pasteboard.writeObjects(&items) {
             Ok(())
         } else {

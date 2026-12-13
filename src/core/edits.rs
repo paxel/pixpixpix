@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use super::{Command, Core, Event, Key, Points, Screen, Zoom};
 use crate::decode::DecodedImage;
-use crate::folder;
 use crate::metadata::Strip;
 use crate::rotate::Rotation;
 use crate::settings::{EXPORT_SIDE, Settings};
+use crate::{folder, unpack};
 
 /// A tool of the toolbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -912,7 +912,7 @@ impl Core {
                 Key::Left | Key::Right => video || (!key.shift && !key.alt),
                 Key::Space => video,
                 Key::Up | Key::Down => self.inner.is_some(),
-                Key::X | Key::G | Key::N | Key::B | Key::Tab => true,
+                Key::D | Key::G | Key::N | Key::B | Key::Tab => true,
                 Key::Enter => {
                     self.open_dialog();
                     return Some(Vec::new());
@@ -970,8 +970,8 @@ impl Core {
         });
     }
 
-    /// `<name><suffix>.<ext>` next to `path`, or `<suffix>2`, `<suffix>3`…
-    /// when that is taken. A format that cannot be written becomes PNG. A
+    /// `<name><suffix>.<ext>` next to `path` (next to the archive for a file
+    /// inside one), or `<suffix>2`, `<suffix>3`… when that is taken. A format that cannot be written becomes PNG. A
     /// video frame is `<name>_<HH-MM-SS.mmm>.png` at its position, or `_2`,
     /// `_3`… after it.
     fn new_name(&self, path: &Path, suffix: &str) -> String {
@@ -995,7 +995,7 @@ impl Core {
             (format!("{stem}{suffix}"), extension, "")
         };
         let taken = |name: &str| {
-            let candidate = path.with_file_name(name);
+            let candidate = unpack::beside(path, name);
             self.all_files.iter().flatten().any(|f| *f == candidate)
         };
         let mut number = 1u32;
@@ -1015,7 +1015,9 @@ impl Core {
 
     /// Why the edits cannot be written into the file itself, as far as known.
     fn overwrite_refused(&self, path: &Path) -> Option<String> {
-        if folder::is_video(path) {
+        if unpack::inside(path) {
+            Some("nothing is written into an archive".to_owned())
+        } else if folder::is_video(path) {
             Some("a video is never replaced by an image".to_owned())
         } else if folder::is_heif(path) {
             Some("HEIC/HEIF and AVIF files cannot be written".to_owned())
@@ -1780,7 +1782,7 @@ fn new_target(path: &Path, dialog: &mut Dialog) -> Option<PathBuf> {
         dialog.error = Some("Enter a file name without folders".to_owned());
         return None;
     }
-    Some(path.with_file_name(name))
+    Some(unpack::beside(path, name))
 }
 
 impl Edits {

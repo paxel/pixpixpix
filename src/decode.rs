@@ -13,7 +13,7 @@ use image::codecs::webp::WebPDecoder;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
 use crate::heif::{self, Heif};
-use crate::{folder, multi, video};
+use crate::{folder, multi, unpack, video};
 
 /// Decoded RGBA pixels, shared cheaply between the core and the UI.
 #[derive(Clone, PartialEq, Eq)]
@@ -103,7 +103,13 @@ pub fn shrink(image: DecodedImage, max: u32) -> DecodedImage {
 pub fn decode_first_frame(path: &Path, cancel: &AtomicBool) -> Option<Result<FirstFrame, String>> {
     // A video is never read whole: mpv reads what its first frame needs.
     if folder::is_video(path) {
-        let result = video::first_frame(path, cancel)?;
+        // A video inside an archive plays from its copy in the temporary
+        // folder.
+        let real = match unpack::real(path) {
+            Ok(real) => real,
+            Err(error) => return Some(Err(error)),
+        };
+        let result = video::first_frame(&real, cancel)?;
         return Some(result.map(|image| FirstFrame {
             image,
             animated: false,
@@ -274,6 +280,10 @@ fn skip_blocks(bytes: &[u8], mut at: usize) -> Option<usize> {
 
 /// The whole file, or `None` when cancelled while reading.
 fn read(path: &Path, cancelled: &impl Fn() -> bool) -> std::io::Result<Option<Vec<u8>>> {
+    // A file inside an archive is unpacked into memory.
+    if let Some(read) = unpack::read(path, cancelled) {
+        return read;
+    }
     let mut file = File::open(path)?;
     let mut bytes = Vec::new();
     loop {

@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crate::associations::{self, Opener};
 use crate::awake::Awake;
@@ -20,8 +20,8 @@ use crate::helper;
 use crate::rotate::Rotation;
 use crate::video::{self, Playback, Report};
 use crate::{
-    annotate, decode, external, folder, launcher, metadata, motion, rotate, settings, startup,
-    thumbnails, trash, ui, watch,
+    annotate, decode, external, folder, launcher, metadata, motion, paste, rotate, settings,
+    startup, thumbnails, trash, ui, unpack, watch,
 };
 
 pub const APP_ID: &str = "io.github.paxel.pixpixpix";
@@ -35,6 +35,11 @@ pub fn run() -> ExitCode {
         return code;
     }
     let launched = Instant::now();
+    // What was unpacked from archives more than a day ago goes; the start
+    // does not wait for it.
+    std::thread::spawn(|| {
+        unpack::clear_old(&unpack::temp_dir(), SystemTime::now(), unpack::KEPT);
+    });
     let arg = std::env::args_os().nth(1).map(PathBuf::from);
     let cwd = std::env::current_dir().unwrap_or_default();
     let start = startup::resolve(arg.as_deref(), &cwd);
@@ -45,8 +50,8 @@ pub fn run() -> ExitCode {
     crate::macos::open_files(events.clone(), ctx.clone());
     let (mut core, mut commands) = Core::start(start);
     // The random choices differ from start to start.
-    let seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let seed = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
     commands.extend(core.handle(Event::Seed(u64::try_from(seed).unwrap_or(0))));
     let mut worker = Worker {
@@ -162,8 +167,8 @@ const THUMBNAIL_THREADS: usize = 4;
 enum CopyJob {
     /// One `c`: the pixels as shown.
     Shown(DecodedImage, Rotation, Vec<Shape>),
-    /// One `Shift`+`c`: the file.
-    File(PathBuf),
+    /// The collected files, to be moved by the paste or copied.
+    Files(Vec<PathBuf>, bool),
     /// The pixels of an export, without a file.
     Export(DecodedImage, Rotation, Vec<Shape>, Region, Export),
     /// Only these pixels, without a file.
@@ -171,6 +176,24 @@ enum CopyJob {
     /// Text, an error report.
     Text(String),
 }
+
+/// The metadata of the file at `path`, of a video with what mpv tells. A
+/// file inside an archive is read from its copy in the temporary folder,
+/// whose date is not the file's and is left out.
+fn read_metadata(path: &Path) -> Result<metadata::Metadata, String> {
+    let real = unpack::real(path)?;
+    let mut read = metadata::read(&real)?;
+    if real != path {
+        read.file.retain(|field| field.label != "Modified");
+    }
+    if folder::is_video(path) {
+        read.file.extend(video::info(&real));
+    }
+    Ok(read)
+}
+
+/// The longest side of the thumbnails in the collection's pane.
+const COLLECTED_SIZE: u32 = 128;
 
 /// Why there is no settings file to read or write.
 const NO_CONFIG_DIR: &str = "No configuration directory found";
@@ -255,9 +278,23 @@ impl Worker {
             }
             Command::ListDirs(dir) => {
                 let dir = dir.clone();
-                self.run(move || {
+                self.run_all(move || {
                     let result = folder::list_dirs(&dir, true).map_err(|e| e.to_string());
-                    Some(Event::DirsListed { dir, result })
+                    // An archive inside an archive would be unpacked to
+                    // tell; it says so when entered.
+                    let archives = result
+                        .iter()
+                        .flatten()
+                        .filter(|path| !unpack::inside(path) && unpack::is_protected(path))
+                        .cloned()
+                        .collect();
+                    Some(vec![
+                        Event::ArchivesProtected {
+                            dir: dir.clone(),
+                            archives,
+                        },
+                        Event::DirsListed { dir, result },
+                    ])
                 });
             }
             Command::WatchFolder(dir) => {
@@ -311,6 +348,12 @@ impl Worker {
                 let (path, app, earlier) = (path.clone(), app.clone(), earlier.clone());
                 // Asking the system for the default app takes a moment.
                 self.run(move || {
+                    // A file inside an archive is handed over as its copy
+                    // in the temporary folder.
+                    let path = match unpack::real(&path) {
+                        Ok(path) => path,
+                        Err(error) => return Some(Event::OpenFailed(error)),
+                    };
                     let exited = move |result: Result<(), String>| {
                         if let Err(message) = result {
                             // The app may already be gone; nothing to report to then.
@@ -403,8 +446,9 @@ impl Worker {
                     )));
                 }
             }
-            Command::CopyFile(path) => {
-                if self.copier().send(CopyJob::File(path.clone())).is_err() {
+            Command::CopyFiles { paths, cut } => {
+                let job = CopyJob::Files(paths.clone(), *cut);
+                if self.copier().send(job).is_err() {
                     // The app may already be gone; nothing to report to then.
                     let _ = self.events.send(Event::Copied(Err(
                         "Cannot copy: the clipboard stopped".to_owned(),
@@ -474,7 +518,14 @@ impl Worker {
                     let _ = events.send(event);
                     ctx.request_repaint();
                 };
-                self.playback = Some(Playback::start(path.clone(), *muted, *paused, report));
+                // A file inside an archive plays from its copy in the
+                // temporary folder, unpacked when its first frame was read.
+                match unpack::real(path) {
+                    Ok(real) => {
+                        self.playback = Some(Playback::start(real, *muted, *paused, report));
+                    }
+                    Err(error) => report(Report::Failed(error)),
+                }
             }
             Command::PauseVideo => {
                 if let Some(playback) = &self.playback {
@@ -533,6 +584,68 @@ impl Worker {
                     }
                 });
             }
+            Command::Paste { items, dir, clash } => {
+                let (items, dir, clash) = (items.clone(), dir.clone(), *clash);
+                // Copying takes its time.
+                self.run(move || {
+                    let outcomes = items
+                        .into_iter()
+                        .map(|(path, fate)| {
+                            let outcome = paste::paste(&path, fate, &dir, clash);
+                            (path, outcome)
+                        })
+                        .collect();
+                    Some(Event::Pasted { dir, outcomes })
+                });
+            }
+            Command::UndoPaste(landed) => {
+                let landed = landed.clone();
+                self.run(move || {
+                    let results = landed
+                        .into_iter()
+                        .map(|landed| {
+                            let result = paste::undo(&landed);
+                            (landed, result)
+                        })
+                        .collect();
+                    Some(Event::PasteUndone(results))
+                });
+            }
+            Command::DecodeCollected(path) => {
+                let path = path.clone();
+                self.run(move || {
+                    let shared = thumbnails::default_root();
+                    let own = thumbnails::archive_root();
+                    let result = thumbnails::thumbnail_of(
+                        shared.as_deref(),
+                        own.as_deref(),
+                        &path,
+                        COLLECTED_SIZE,
+                        &AtomicBool::new(false),
+                    )?;
+                    Some(Event::CollectedDecoded { path, result })
+                });
+            }
+            Command::CheckCollected(paths) => {
+                let paths = paths.clone();
+                self.run(move || {
+                    // Of a file inside an archive, the archive tells.
+                    let there = |path: &PathBuf| unpack::on_disk(path).is_some() || path.exists();
+                    let gone: Vec<PathBuf> = paths.into_iter().filter(|p| !there(p)).collect();
+                    (!gone.is_empty()).then_some(Event::CollectedGone(gone))
+                });
+            }
+            Command::ScanSection { scan, dir, dots } => {
+                let (scan, dir, dots) = (*scan, dir.clone(), *dots);
+                // Unpacking the archive takes its time.
+                self.run(move || {
+                    let mut found = Vec::new();
+                    folder::scan(&dir, dots, &AtomicBool::new(false), |dir, files| {
+                        found.push((dir, files));
+                    });
+                    Some(Event::SectionFilled { scan, dir, found })
+                });
+            }
             Command::CancelScan => {
                 if let Some(cancel) = self.scan.take() {
                     cancel.store(true, Ordering::Relaxed);
@@ -553,12 +666,7 @@ impl Worker {
             Command::ReadMetadata(path) => {
                 let path = path.clone();
                 self.run(move || {
-                    let mut result = metadata::read(&path);
-                    if let Ok(read) = &mut result
-                        && folder::is_video(&path)
-                    {
-                        read.file.extend(video::info(&path));
-                    }
+                    let result = read_metadata(&path);
                     Some(Event::MetadataRead { path, result })
                 });
             }
@@ -630,7 +738,13 @@ impl Worker {
                                 .and_then(|image| clipboard::turned(&image, rotation))
                                 .and_then(|image| clipboard.copy_pixels(&image))
                         }
-                        CopyJob::File(path) => clipboard.copy_file(&path),
+                        // Of a file inside an archive, the copy in the
+                        // temporary folder.
+                        CopyJob::Files(paths, cut) => paths
+                            .iter()
+                            .map(|path| unpack::real(path))
+                            .collect::<Result<Vec<PathBuf>, String>>()
+                            .and_then(|paths| clipboard.copy_files(&paths, cut)),
                         CopyJob::Export(image, rotation, shapes, area, export) => {
                             annotate::exported(&image, rotation, &shapes, area, &export)
                                 .and_then(|image| clipboard.copy_pixels(&image))
@@ -656,9 +770,11 @@ impl Worker {
             let (jobs, inbox) = channel::<ThumbnailJob>();
             let inbox = Arc::new(Mutex::new(inbox));
             let cache = thumbnails::default_root();
+            let own = thumbnails::archive_root();
             for _ in 0..THUMBNAIL_THREADS {
                 let inbox = Arc::clone(&inbox);
                 let cache = cache.clone();
+                let own = own.clone();
                 let events = self.events.clone();
                 let ctx = self.ctx.clone();
                 std::thread::spawn(move || {
@@ -671,9 +787,13 @@ impl Worker {
                         let Ok((path, size, cancel)) = job else {
                             return;
                         };
-                        let Some(result) =
-                            thumbnails::thumbnail(cache.as_deref(), &path, size, &cancel)
-                        else {
+                        let Some(result) = thumbnails::thumbnail_of(
+                            cache.as_deref(),
+                            own.as_deref(),
+                            &path,
+                            size,
+                            &cancel,
+                        ) else {
                             continue;
                         };
                         // The app may already be gone; nothing to report to then.
@@ -766,7 +886,7 @@ impl App {
                 | Command::Export { .. }
                 | Command::CopyExport { .. }
                 | Command::CopyReport { .. }
-                | Command::CopyFile(_)
+                | Command::CopyFiles { .. }
                 | Command::CopyText(_)
                 | Command::ProbeLibraries
                 | Command::ReadDefaults { .. }
@@ -785,6 +905,11 @@ impl App {
                 | Command::StopVideo
                 | Command::FindMotion(_)
                 | Command::ScanOverview { .. }
+                | Command::ScanSection { .. }
+                | Command::CheckCollected(_)
+                | Command::DecodeCollected(_)
+                | Command::Paste { .. }
+                | Command::UndoPaste(_)
                 | Command::CancelScan
                 | Command::DecodeThumbnail { .. }
                 | Command::CancelThumbnail(_)

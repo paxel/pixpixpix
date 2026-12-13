@@ -262,7 +262,7 @@ fn space_holds_the_photo_and_the_time_starts_anew_after() {
     assert_eq!(tick(&mut core, start, 60_000), []);
     assert_eq!(shown(&core).as_deref(), Some("a.jpg"));
     // A key that does nothing leaves it said.
-    press(&mut core, Key::X);
+    press(&mut core, Key::D);
     assert!(core.view().note.is_some());
     press(&mut core, Key::Space);
     assert_eq!(core.view().note, None);
@@ -327,7 +327,7 @@ fn escape_and_shift_f_leave_on_the_photo_shown() {
 fn the_keys_of_the_image_view_do_nothing_in_the_slideshow() {
     let mut core = running();
     for key in [
-        Key::X,
+        Key::D,
         Key::G,
         Key::T,
         Key::I,
