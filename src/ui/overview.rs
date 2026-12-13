@@ -4,8 +4,8 @@
 use egui::{Color32, Rect, RichText};
 
 use super::{
-    ARCHIVE_TEXT, BAND_HIGHLIGHT, BROKEN_TILE, ERROR_TEXT, TEXT, Textures, fit, paint_bin,
-    paint_motion_badge, paint_play, show_status,
+    ARCHIVE_TEXT, BAND_HIGHLIGHT, BROKEN_TILE, ERROR_TEXT, PROTECTED_TEXT, TEXT, Textures, fit,
+    paint_bin, paint_motion_badge, paint_play, show_status,
 };
 use crate::core::{Event, MotionKind, Overview, Reveal, Section, Tile, TrashMark};
 use crate::folder;
@@ -160,8 +160,16 @@ pub(super) fn show_overview(
                 );
                 // An archive's sections show in the archive colour; one that
                 // is not read yet says so and is read now that it shows.
-                let color = if section.archive { ARCHIVE_TEXT } else { TEXT };
-                let title = if section.pending {
+                let color = if section.protected {
+                    PROTECTED_TEXT
+                } else if section.archive {
+                    ARCHIVE_TEXT
+                } else {
+                    TEXT
+                };
+                let title = if section.protected {
+                    format!("{} (protected by a password)", section.title)
+                } else if section.pending {
                     events.push(Event::SectionShown(section.dir.clone()));
                     format!("{} (archive, reading…)", section.title)
                 } else {

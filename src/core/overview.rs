@@ -63,6 +63,8 @@ pub struct Section {
     /// An archive inside an archive that is not read yet: it has no tiles
     /// until its heading is on screen.
     pub pending: bool,
+    /// An archive protected by a password: it has no tiles.
+    pub protected: bool,
 }
 
 /// A tile's file between its place and the trash, drawn with a bin.
@@ -279,14 +281,17 @@ impl Core {
         };
         let start = overview.tiles.len();
         if files.is_empty() {
-            // An archive inside an archive: read once its heading shows.
-            if archive::is_archive(dir) && unpack::inside(dir) {
+            // An archive inside an archive is read once its heading shows;
+            // any other comes without files when a password protects it.
+            if archive::is_archive(dir) {
+                let pending = unpack::inside(dir);
                 overview.sections.push(Section {
                     dir: dir.to_path_buf(),
                     title: title(&overview.root, dir),
                     tiles: start..start,
                     archive: true,
-                    pending: true,
+                    pending,
+                    protected: !pending,
                 });
             }
             return Vec::new();
@@ -304,6 +309,7 @@ impl Core {
             tiles: start..overview.tiles.len(),
             archive: unpack::is_archived(dir),
             pending: false,
+            protected: false,
         });
         let wanted = want.as_ref().and_then(|want| {
             overview
@@ -374,9 +380,12 @@ impl Core {
             .map_or(overview.tiles.len(), |s| s.tiles.start);
         let mut tiles = Vec::new();
         let mut sections = Vec::new();
-        for (dir, files) in found {
-            // Only an archive further in comes without files.
-            let pending = files.is_empty();
+        for (found, files) in found {
+            // Without files: the archive itself when a password protects
+            // it, else an archive further in.
+            let protected = files.is_empty() && found == dir;
+            let pending = files.is_empty() && !protected;
+            let dir = found;
             let live = folder::live_photos(&files);
             let first = start.saturating_add(tiles.len());
             tiles.extend(
@@ -397,6 +406,7 @@ impl Core {
                 tiles: first..start.saturating_add(tiles.len()),
                 archive: true,
                 pending,
+                protected,
             });
         }
         let added = tiles.len();
@@ -929,6 +939,7 @@ impl Core {
                     tiles: index..index.saturating_add(1),
                     archive: false,
                     pending: false,
+                    protected: false,
                 }),
             }
             overview.tiles.push(Tile {
@@ -1196,6 +1207,7 @@ impl Core {
                         tiles: index..index,
                         archive: false,
                         pending: false,
+                        protected: false,
                     },
                 );
                 if let Some(section) = overview.sections.get_mut(at) {
@@ -1209,8 +1221,8 @@ impl Core {
         // is not one of its.
         let later_end = |i: usize| if i > index { i.saturating_add(1) } else { i };
         for section in overview.sections.iter_mut().filter(|s| s.dir != dir) {
-            // An unread archive has no tiles and moves on as a whole.
-            section.tiles = if section.pending {
+            // An archive without tiles moves on as a whole.
+            section.tiles = if section.pending || section.protected {
                 later(section.tiles.start)..later(section.tiles.end)
             } else {
                 later(section.tiles.start)..later_end(section.tiles.end)
@@ -1258,7 +1270,7 @@ impl Core {
         }
         overview
             .sections
-            .retain(|s| s.pending || !s.tiles.is_empty());
+            .retain(|s| s.pending || s.protected || !s.tiles.is_empty());
         let last = overview.tiles.len().checked_sub(1);
         overview.selected = overview
             .selected

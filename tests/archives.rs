@@ -938,3 +938,131 @@ fn starting_on_an_archive_opens_its_first_picture() {
         Ok(shelf.path().join("a.jpg"))
     );
 }
+
+#[test]
+fn a_protected_archive_is_told_and_entering_it_says_so() {
+    if !has_library() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let protected = dir.path().join("secret.zip");
+    std::fs::copy(fixture("protected.zip"), &protected).unwrap();
+    std::fs::copy(fixture("comic.cbz"), dir.path().join("open.cbz")).unwrap();
+    assert!(unpack::is_protected(&protected));
+    assert!(!unpack::is_protected(&dir.path().join("open.cbz")));
+    assert!(!unpack::is_protected(dir.path()));
+    // It still shows among the folders.
+    assert_eq!(
+        names(&folder::list_dirs(dir.path(), false).unwrap()),
+        ["open.cbz", "secret.zip"]
+    );
+    for listed in [
+        folder::list_media(&protected, false),
+        folder::list_dirs(&protected, false),
+    ] {
+        assert_eq!(
+            listed.unwrap_err().to_string(),
+            "protected by a password and cannot be opened"
+        );
+    }
+    let picture = decode::decode_file(&protected.join("secret.jpg"), &AtomicBool::new(false));
+    assert_eq!(
+        picture.unwrap().unwrap_err(),
+        "protected by a password and cannot be opened"
+    );
+    // Started on it, the message shows in place of a picture.
+    let none = startup::resolve(Some(&protected), Path::new("/")).unwrap_err();
+    assert_eq!(none.dir, protected);
+    assert_eq!(
+        none.message,
+        format!(
+            "Cannot read {}: protected by a password and cannot be opened",
+            protected.display()
+        )
+    );
+    // The scan tells it without files and goes on.
+    let mut found = Vec::new();
+    folder::scan(dir.path(), false, &AtomicBool::new(false), |dir, files| {
+        found.push((folder::file_name(&dir), files.len()));
+    });
+    assert_eq!(
+        found,
+        [
+            ("open.cbz".to_owned(), 4),
+            ("chapter 2".to_owned(), 1),
+            ("deep".to_owned(), 1),
+            ("inner.zip".to_owned(), 0),
+            ("secret.zip".to_owned(), 0),
+        ]
+    );
+}
+
+#[test]
+fn the_core_keeps_which_archives_of_a_folder_are_protected() {
+    let mut core = beside_an_archive();
+    assert!(core.view().protected.is_empty());
+    core.handle(Event::ArchivesProtected {
+        dir: PathBuf::from("/p"),
+        archives: vec![PathBuf::from("/p/c.cbz")],
+    });
+    core.handle(Event::ArchivesProtected {
+        dir: PathBuf::from("/q"),
+        archives: vec![PathBuf::from("/q/x.zip")],
+    });
+    assert!(core.view().protected.contains(Path::new("/p/c.cbz")));
+    // Entering it shows the message in place of a picture.
+    press(&mut core, Key::Right);
+    press(&mut core, Key::Down);
+    core.handle(Event::FolderListed {
+        dir: PathBuf::from("/p/c.cbz"),
+        result: Err("protected by a password and cannot be opened".to_owned()),
+    });
+    let Screen::Error { message, .. } = &core.view().screen else {
+        panic!("{:?}", core.view().screen);
+    };
+    assert!(
+        message.contains("protected by a password and cannot be opened"),
+        "{message}"
+    );
+    // Leaving works as from any folder.
+    let commands = press(&mut core, Key::Up);
+    assert!(lists_folder(&commands, "/p/b"), "{commands:?}");
+    // Listed again without it: no longer protected; other folders stay.
+    core.handle(Event::ArchivesProtected {
+        dir: PathBuf::from("/p"),
+        archives: Vec::new(),
+    });
+    assert!(!core.view().protected.contains(Path::new("/p/c.cbz")));
+    assert!(core.view().protected.contains(Path::new("/q/x.zip")));
+}
+
+#[test]
+fn a_protected_archive_is_a_section_of_its_own_kind_without_tiles() {
+    let (mut core, scan) = overview_with_nested();
+    core.handle(Event::OverviewSection {
+        scan,
+        dir: PathBuf::from("/p/zz.rar"),
+        files: Vec::new(),
+    });
+    let overview = core.view().overview.clone().unwrap();
+    let last = overview.sections.last().unwrap();
+    assert_eq!(last.title, "zz.rar");
+    assert!(last.protected && last.archive && !last.pending);
+    assert!(last.tiles.is_empty());
+    // A nested one turns out protected when it is read.
+    let dir = PathBuf::from("/p/c.cbz/in.zip");
+    core.handle(Event::SectionShown(dir.clone()));
+    core.handle(Event::SectionFilled {
+        scan,
+        dir: dir.clone(),
+        found: vec![(dir.clone(), Vec::new())],
+    });
+    let overview = core.view().overview.clone().unwrap();
+    let nested = overview.sections.iter().find(|s| s.dir == dir).unwrap();
+    assert!(nested.protected && !nested.pending);
+    // It is not asked for again, and the keys pass it.
+    assert!(core.handle(Event::SectionShown(dir)).is_empty());
+    press(&mut core, Key::Down);
+    press(&mut core, Key::Down);
+    assert_eq!(core.view().overview.as_ref().unwrap().selected, Some(2));
+}

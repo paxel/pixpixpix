@@ -145,6 +145,10 @@ fn listing(file: &Path) -> Result<Arc<Vec<Entry>>, Error> {
         return Ok(entries);
     }
     let entries = Arc::new(library()?.entries(file)?);
+    // No password is asked for: an archive with one is not opened at all.
+    if entries.iter().any(|entry| entry.encrypted) {
+        return Err(Error::Protected);
+    }
     let mut listed = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
     listed.retain(|(path, _, _)| path != file);
     if listed.len() >= LISTINGS {
@@ -253,10 +257,20 @@ pub fn real(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// Whether the archive `file` on disk is protected by a password. Without
-/// libarchive nothing is known to be.
-pub fn protected(file: &Path) -> bool {
-    library().is_ok_and(|library| library.protected(file))
+/// Whether `path` is an archive protected by a password. Without libarchive
+/// nothing is known to be. An archive inside an archive is unpacked to
+/// tell.
+pub fn is_protected(path: &Path) -> bool {
+    if !archive::is_archive(path) {
+        return false;
+    }
+    match locate(path) {
+        Ok(Place::Inside { archive, inner }) if inner.is_empty() => {
+            matches!(listing(&archive), Err(Error::Protected))
+        }
+        Err(Error::Protected) => true,
+        _ => false,
+    }
 }
 
 /// The temporary folder: `tmp` in pixpixpix's cache folder, or in the

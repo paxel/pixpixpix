@@ -108,9 +108,9 @@ fn a_changed_archive_is_listed_again() {
     fs::copy(fixtures.join("comic.cbz"), &archive).unwrap();
     assert_eq!(folder::list_media(&archive, true).unwrap().len(), 4);
     let (_watcher, listings) = watching(&archive).unwrap();
-    fs::copy(fixtures.join("protected.zip"), &archive).unwrap();
+    fs::copy(fixtures.join("motion.zip"), &archive).unwrap();
     assert_eq!(
         next_listing(&listings),
-        Some(["secret.jpg"].map(String::from).to_vec())
+        Some(["MVIMG_1.jpg", "plain.jpg"].map(String::from).to_vec())
     );
 }

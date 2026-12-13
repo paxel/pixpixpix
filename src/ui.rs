@@ -1,8 +1,8 @@
 //! The egui layer: draws the core's [`View`] and turns input into core
 //! [`Event`]s. It holds no behaviour of its own.
 
-use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -30,6 +30,8 @@ const DIM_TEXT: Color32 = Color32::from_rgb(0x9a, 0x9a, 0xa0);
 const NOTICE_TEXT: Color32 = Color32::from_rgb(0xff, 0xd5, 0x80);
 /// An archive among the folders.
 const ARCHIVE_TEXT: Color32 = Color32::from_rgb(0x9a, 0xd8, 0xb0);
+/// An archive protected by a password.
+const PROTECTED_TEXT: Color32 = Color32::from_rgb(0xc8, 0xa8, 0xf0);
 const CURRENT_MARK: Color32 = Color32::from_rgb(0xff, 0xd5, 0x80);
 /// The highlighted thumb while the band has the focus, around the current mark.
 const BAND_HIGHLIGHT: Color32 = Color32::from_rgb(0x7c, 0xc4, 0xff);
@@ -250,7 +252,13 @@ pub fn show(ui: &mut egui::Ui, view: &View, textures: &mut Textures) -> Vec<Even
             .exact_size(DIR_COLUMN_WIDTH)
             .frame(egui::Frame::NONE.fill(BACKGROUND).inner_margin(6.0))
             .show(ui, |ui| {
-                show_dir_column(ui, column, view.focus == Focus::Dirs, &mut events);
+                show_dir_column(
+                    ui,
+                    column,
+                    &view.protected,
+                    view.focus == Focus::Dirs,
+                    &mut events,
+                );
                 show_diode(ui, Focus::Dirs, view);
             });
     }
@@ -770,7 +778,13 @@ fn folder_name(dir: &Path) -> String {
 }
 
 /// brighter while the column has the focus.
-fn show_dir_column(ui: &mut egui::Ui, column: &DirColumn, focused: bool, events: &mut Vec<Event>) {
+fn show_dir_column(
+    ui: &mut egui::Ui,
+    column: &DirColumn,
+    protected: &BTreeSet<PathBuf>,
+    focused: bool,
+    events: &mut Vec<Event>,
+) {
     ui.label(
         RichText::new(folder_name(&column.dir))
             .color(TEXT)
@@ -809,8 +823,12 @@ fn show_dir_column(ui: &mut egui::Ui, column: &DirColumn, focused: bool, events:
             }
             for (index, dir) in column.dirs.iter().enumerate() {
                 let name = folder_name(dir);
-                // An archive shows in a colour of its own.
-                let text = if archive::is_archive(dir) {
+                // An archive shows in a colour of its own, one protected by
+                // a password in another.
+                let protected = protected.contains(dir);
+                let text = if protected {
+                    PROTECTED_TEXT
+                } else if archive::is_archive(dir) {
                     ARCHIVE_TEXT
                 } else {
                     TEXT
@@ -841,7 +859,9 @@ fn show_dir_column(ui: &mut egui::Ui, column: &DirColumn, focused: bool, events:
                     font.clone(),
                     fg,
                 );
-                let label = if archive::is_archive(dir) {
+                let label = if protected {
+                    format!("{name} (archive, protected by a password)")
+                } else if archive::is_archive(dir) {
                     format!("{name} (archive)")
                 } else {
                     name.clone()

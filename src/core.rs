@@ -329,6 +329,12 @@ pub enum Event {
     },
     /// The [`Command::ScanOverview`] with this number found every folder.
     OverviewScanned(u64),
+    /// Which of the archives directly in `dir` are protected by a password,
+    /// told before the [`Event::DirsListed`] of `dir`.
+    ArchivesProtected {
+        dir: PathBuf,
+        archives: Vec<PathBuf>,
+    },
     /// The overview shows the heading of this section, an archive inside an
     /// archive that is not read yet.
     SectionShown(PathBuf),
@@ -1747,6 +1753,9 @@ pub struct View {
     /// The size of the area the image is shown in; zero until the UI reports
     /// it.
     pub viewport: Points,
+    /// The archives known to be protected by a password; the dir column
+    /// shows them in a colour of their own.
+    pub protected: BTreeSet<PathBuf>,
     /// Why the folder could not be read the last time it was listed.
     pub folder_error: Option<String>,
     pub focus: Focus,
@@ -2070,6 +2079,7 @@ impl Core {
                 focus: Focus::Image,
                 band_highlight: None,
                 dir_column: None,
+                protected: BTreeSet::new(),
                 settings: Settings::default(),
                 settings_open: false,
                 about: None,
@@ -2397,6 +2407,13 @@ impl Core {
                 Vec::new()
             }
             Event::OverviewSection { scan, dir, files } => self.overview_section(scan, &dir, files),
+            Event::ArchivesProtected { dir, archives } => {
+                self.view
+                    .protected
+                    .retain(|known| known.parent() != Some(&dir));
+                self.view.protected.extend(archives);
+                Vec::new()
+            }
             Event::SectionShown(dir) => self.section_shown(dir),
             Event::SectionFilled { scan, dir, found } => self.section_filled(scan, &dir, found),
             Event::OverviewScanned(scan) => {

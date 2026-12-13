@@ -217,7 +217,8 @@ pub fn first_media(dir: &Path) -> io::Result<Option<PathBuf>> {
 ///
 /// Archives are walked like folders. An archive inside an archive below
 /// `root` is not read: `found` gets it without files, to be scanned as a
-/// root of its own when it is wanted.
+/// root of its own when it is wanted. An archive protected by a password
+/// comes without files too.
 pub fn scan(
     root: &Path,
     dots: bool,
@@ -233,10 +234,14 @@ pub fn scan(
             found(dir, Vec::new());
             continue;
         }
-        if let Ok(files) = list_media(&dir, dots)
-            && !files.is_empty()
-        {
-            found(dir.clone(), files);
+        match list_media(&dir, dots) {
+            Ok(files) if !files.is_empty() => found(dir.clone(), files),
+            // An archive protected by a password is told, without files.
+            Err(_) if unpack::is_protected(&dir) => {
+                found(dir, Vec::new());
+                continue;
+            }
+            _ => {}
         }
         stack.extend(real_subfolders(&dir, dots).into_iter().rev());
     }

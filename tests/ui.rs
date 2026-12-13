@@ -359,6 +359,16 @@ fn an_archive_shows_among_the_folders_with_its_full_file_name() {
     h.run();
     h.get_by_role_and_label(Role::Button, "Holiday.cbz (archive)");
     h.get_by_role_and_label(Role::Button, "q");
+    // One protected by a password says so.
+    h.state_mut().core.handle(Event::ArchivesProtected {
+        dir: PathBuf::from("/"),
+        archives: vec![PathBuf::from("/Holiday.cbz")],
+    });
+    h.run();
+    h.get_by_role_and_label(
+        Role::Button,
+        "Holiday.cbz (archive, protected by a password)",
+    );
 }
 
 fn folder_toggled(h: &Harness<'_, State>, name: &str) -> Option<Toggled> {
@@ -1280,6 +1290,21 @@ fn an_unread_archive_section_says_so_and_asks_to_be_read_when_it_shows() {
     h.run();
     h.get_by_label("c.cbz/in.zip");
     h.get_by_role_and_label(Role::Label, "x.jpg");
+}
+
+#[test]
+fn a_protected_archive_section_says_so() {
+    let (mut h, scan) = overview_open();
+    let scan = scan.unwrap();
+    overview_section(&mut h, scan, "/p", &["/p/a.jpg".into()]);
+    overview_section(&mut h, scan, "/p/secret.7z", &[]);
+    h.get_by_label("secret.7z (protected by a password)");
+    assert!(
+        !h.state()
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::ScanSection { .. }))
+    );
 }
 
 #[test]

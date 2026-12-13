@@ -275,9 +275,23 @@ impl Worker {
             }
             Command::ListDirs(dir) => {
                 let dir = dir.clone();
-                self.run(move || {
+                self.run_all(move || {
                     let result = folder::list_dirs(&dir, true).map_err(|e| e.to_string());
-                    Some(Event::DirsListed { dir, result })
+                    // An archive inside an archive would be unpacked to
+                    // tell; it says so when entered.
+                    let archives = result
+                        .iter()
+                        .flatten()
+                        .filter(|path| !unpack::inside(path) && unpack::is_protected(path))
+                        .cloned()
+                        .collect();
+                    Some(vec![
+                        Event::ArchivesProtected {
+                            dir: dir.clone(),
+                            archives,
+                        },
+                        Event::DirsListed { dir, result },
+                    ])
                 });
             }
             Command::WatchFolder(dir) => {
