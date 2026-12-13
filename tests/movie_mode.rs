@@ -101,6 +101,70 @@ fn length(core: &mut Core, seconds: u64) {
     });
 }
 
+/// [`watching`] `a.mkv` in a folder of `a.mkv`, `b.jpg`, `c.mkv`; `c.mkv` is
+/// not decoded yet.
+fn watching_a_series() -> Core {
+    let mut core = browsing();
+    core.handle(Event::FolderListed {
+        dir: PathBuf::from("/p"),
+        result: Ok(vec![p("a.mkv"), p("b.jpg"), p("c.mkv")]),
+    });
+    shift_f(&mut core);
+    core
+}
+
+#[test]
+fn e_turns_the_next_episode_on_and_off_and_says_so() {
+    let mut core = watching();
+    press(&mut core, Key::E);
+    assert_eq!(note(&core), Some(("next episode on", false)));
+    press(&mut core, Key::E);
+    assert_eq!(note(&core), Some(("next episode off", false)));
+    assert!(film(&core));
+}
+
+#[test]
+fn with_the_next_episode_on_the_next_video_of_the_folder_starts_when_a_film_ends() {
+    let mut core = watching_a_series();
+    press(&mut core, Key::E);
+    core.handle(Event::VideoEnded(p("a.mkv")));
+    // The photo between them is skipped; movie mode waits for the episode.
+    assert!(film(&core));
+    let commands = rest(core.handle(Event::Decoded {
+        path: p("c.mkv"),
+        result: Ok(gray()),
+    }));
+    assert!(commands.contains(&Command::PlayVideo {
+        path: p("c.mkv"),
+        muted: false,
+        paused: false,
+    }));
+    assert!(film(&core));
+    // After the last video the film stops as without it.
+    core.handle(Event::VideoEnded(p("c.mkv")));
+    assert!(!film(&core));
+}
+
+#[test]
+fn without_the_next_episode_a_film_that_ends_leaves_movie_mode() {
+    let mut core = watching_a_series();
+    core.handle(Event::VideoEnded(p("a.mkv")));
+    assert!(!film(&core));
+    assert!(core.view().video.as_ref().is_some_and(|v| !v.playing));
+}
+
+#[test]
+fn an_episode_that_cannot_be_shown_ends_movie_mode() {
+    let mut core = watching_a_series();
+    press(&mut core, Key::E);
+    core.handle(Event::VideoEnded(p("a.mkv")));
+    core.handle(Event::Decoded {
+        path: p("c.mkv"),
+        result: Err("broken".to_owned()),
+    });
+    assert!(!film(&core));
+}
+
 #[test]
 fn shift_f_on_a_video_plays_it_alone_on_the_whole_screen() {
     let mut core = browsing();

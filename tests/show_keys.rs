@@ -107,6 +107,7 @@ fn movie_mode_lists_its_keys_as_they_act_now() {
             ("Shift+G", "jump to time"),
             ("A", "audio track"),
             ("J", "subtitles"),
+            ("E", "next episode"),
             ("?", "hide keys"),
             ("Esc", "leave"),
         ]

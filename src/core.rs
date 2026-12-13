@@ -78,6 +78,7 @@ pub enum Key {
     A,
     J,
     D,
+    E,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -723,6 +724,7 @@ fn key_named(name: &str) -> Option<Key> {
         "A" => Key::A,
         "J" => Key::J,
         "D" => Key::D,
+        "E" => Key::E,
         _ => return None,
     })
 }
@@ -1102,7 +1104,7 @@ const SHOW_KEYS: [KeyHint; 2] = [
 ];
 
 /// The keys of movie mode; they say what a press does now.
-fn film_keys(playing: bool, muted: bool) -> Vec<KeyHint> {
+fn film_keys(playing: bool, muted: bool, series: bool) -> Vec<KeyHint> {
     let mut keys = vec![
         KeyHint {
             keys: "Space",
@@ -1139,6 +1141,14 @@ fn film_keys(playing: bool, muted: bool) -> Vec<KeyHint> {
         KeyHint {
             keys: "J",
             action: "subtitles",
+        },
+        KeyHint {
+            keys: "E",
+            action: if series {
+                "stop after this film"
+            } else {
+                "next episode"
+            },
         },
     ];
     keys.extend(SHOW_KEYS);
@@ -1895,6 +1905,11 @@ pub struct Core {
     slides: Slides,
     /// `?` showed the keys of what shows alone; hidden again on every start.
     show_keys: bool,
+    /// `e` in movie mode: the next video of the folder starts when a film
+    /// ends. Off at every start.
+    series: bool,
+    /// The next episode, from the end of the film before it until it plays.
+    episode: Option<PathBuf>,
     /// The screen was asked to stay awake.
     awake: bool,
 }
@@ -2110,6 +2125,8 @@ impl Core {
             show: None,
             slides: Slides::default(),
             show_keys: false,
+            series: false,
+            episode: None,
             awake: false,
         };
         (core, commands)
@@ -2139,6 +2156,7 @@ impl Core {
         commands.extend(self.sync_inner());
         commands.extend(self.sync_motion());
         commands.extend(self.sync_video());
+        commands.extend(self.sync_episode());
         commands.extend(self.sync_show());
         commands.extend(self.sync_awake());
         commands.extend(self.sync_info());
@@ -2296,7 +2314,11 @@ impl Core {
                 self.video_frame(path, image, position);
                 Vec::new()
             }
-            Event::VideoEnded(path) => self.video_stopped(&path, None),
+            Event::VideoEnded(path) => {
+                let mut commands = self.video_stopped(&path, None);
+                commands.extend(self.next_episode());
+                commands
+            }
             Event::VideoFailed { path, message } => self.video_stopped(&path, Some(message)),
             Event::StepVideo(step) => self.step_video(step),
             Event::OpenJump => {
@@ -2590,7 +2612,7 @@ impl Core {
         match self.show {
             Some(ShowKind::Film) => {
                 let (playing, muted) = (self.video.as_ref().is_some_and(|v| v.playing), self.muted);
-                self.view.key_line.keys = film_keys(playing, muted);
+                self.view.key_line.keys = film_keys(playing, muted, self.series);
             }
             Some(ShowKind::Slides) => {
                 self.view.key_line.keys = slides_keys(self.slides.paused);
@@ -2894,11 +2916,73 @@ impl Core {
         vec![Command::SetFullscreen(false)]
     }
 
+    /// `e` in movie mode: turns the next episode on or off and says so.
+    fn toggle_series(&mut self) -> Vec<Command> {
+        self.series = !self.series;
+        let text = if self.series {
+            "next episode on"
+        } else {
+            "next episode off"
+        };
+        self.tell(text.to_owned(), false);
+        Vec::new()
+    }
+
+    /// The film of movie mode played to its end: with the next episode on,
+    /// the next video of the folder is gone to; it plays once it shows.
+    fn next_episode(&mut self) -> Vec<Command> {
+        if !self.series || self.show != Some(ShowKind::Film) {
+            return Vec::new();
+        }
+        let after = self
+            .current
+            .as_ref()
+            .and_then(|c| self.files.iter().position(|f| f == c))
+            .map_or(self.files.len(), |i| i.saturating_add(1));
+        let Some(next) = self
+            .files
+            .iter()
+            .skip(after)
+            .find(|f| folder::is_video(f))
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        self.episode = Some(next.clone());
+        self.go_to(next)
+    }
+
+    /// Plays the next episode once its first frame shows; it is given up
+    /// when movie mode was left, another file shows or it cannot be shown.
+    fn sync_episode(&mut self) -> Vec<Command> {
+        let Some(next) = self.episode.clone() else {
+            return Vec::new();
+        };
+        if self.show != Some(ShowKind::Film)
+            || self.current.as_ref() != Some(&next)
+            || matches!(self.screen, Screen::Error { .. })
+        {
+            self.episode = None;
+            return Vec::new();
+        }
+        if self
+            .video
+            .as_ref()
+            .is_some_and(|v| v.path == next && !v.started)
+        {
+            self.episode = None;
+            return self.toggle_play();
+        }
+        Vec::new()
+    }
+
     /// Movie mode ends with its film: played to the end, failed or gone. The
     /// slideshow ends when no file is left to show.
     fn sync_show(&mut self) -> Vec<Command> {
         let over = match self.show {
-            Some(ShowKind::Film) => !self.video.as_ref().is_some_and(|v| v.started),
+            Some(ShowKind::Film) => {
+                self.episode.is_none() && !self.video.as_ref().is_some_and(|v| v.started)
+            }
             Some(ShowKind::Slides) => self.current.is_none(),
             None => false,
         };
@@ -3050,6 +3134,7 @@ impl Core {
             (Key::M, false) => self.toggle_mute(),
             (Key::A, false) => self.next_track(Kind::Audio),
             (Key::J, false) => self.next_track(Kind::Subtitles),
+            (Key::E, false) => self.toggle_series(),
             (Key::G, false) if key.shift => {
                 self.open_jump();
                 Vec::new()
@@ -3073,7 +3158,7 @@ impl Core {
             _ => Vec::new(),
         };
         // A paused film says where it stands, unless `m` just said what it did.
-        if key.key != Key::M && self.video.as_ref().is_some_and(|v| !v.playing) {
+        if !matches!(key.key, Key::M | Key::E) && self.video.as_ref().is_some_and(|v| !v.playing) {
             self.film_note();
         }
         commands

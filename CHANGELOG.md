@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - In the image view the band keeps a trashed file with a bin until it is in the trash, and `u` shows an empty frame with a bin there until the file is back ([pix-93](https://github.com/paxel/pixpixpix/issues/93)).
 - Quitting while files are on their way to or from the trash shows "Finishing the trash…" and closes once they have arrived; a second `Ctrl+Q` quits at once ([pix-94](https://github.com/paxel/pixpixpix/issues/94)).
 - `M` says "muted" or "sound on" for a moment, like `A` and `J` name their track ([pix-164](https://github.com/paxel/pixpixpix/issues/164)).
+- Series mode: `E` in movie mode turns the next episode on and off; while it is on, the next video of the folder starts when a film ends ([pix-165](https://github.com/paxel/pixpixpix/issues/165)).
 
 ### Changed
 - `d` moves a file to the trash and `Shift+D` trashes a folder's files in the overview; `x` and `Shift+X` no longer do ([pix-163](https://github.com/paxel/pixpixpix/issues/163)).

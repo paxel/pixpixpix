@@ -191,6 +191,7 @@ fn map_key(key: egui::Key) -> Option<Key> {
         egui::Key::A => Key::A,
         egui::Key::J => Key::J,
         egui::Key::D => Key::D,
+        egui::Key::E => Key::E,
         _ => return None,
     })
 }
