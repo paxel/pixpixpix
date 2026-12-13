@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crate::associations::{self, Opener};
 use crate::awake::Awake;
@@ -21,7 +21,7 @@ use crate::rotate::Rotation;
 use crate::video::{self, Playback, Report};
 use crate::{
     annotate, decode, external, folder, launcher, metadata, motion, rotate, settings, startup,
-    thumbnails, trash, ui, watch,
+    thumbnails, trash, ui, unpack, watch,
 };
 
 pub const APP_ID: &str = "io.github.paxel.pixpixpix";
@@ -35,6 +35,11 @@ pub fn run() -> ExitCode {
         return code;
     }
     let launched = Instant::now();
+    // What was unpacked from archives more than a day ago goes; the start
+    // does not wait for it.
+    std::thread::spawn(|| {
+        unpack::clear_old(&unpack::temp_dir(), SystemTime::now(), unpack::KEPT);
+    });
     let arg = std::env::args_os().nth(1).map(PathBuf::from);
     let cwd = std::env::current_dir().unwrap_or_default();
     let start = startup::resolve(arg.as_deref(), &cwd);
@@ -45,8 +50,8 @@ pub fn run() -> ExitCode {
     crate::macos::open_files(events.clone(), ctx.clone());
     let (mut core, mut commands) = Core::start(start);
     // The random choices differ from start to start.
-    let seed = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let seed = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
     commands.extend(core.handle(Event::Seed(u64::try_from(seed).unwrap_or(0))));
     let mut worker = Worker {

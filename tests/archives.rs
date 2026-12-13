@@ -466,3 +466,82 @@ fn inner_folders_are_entered_and_left_like_folders_on_disk() {
     let commands = press(&mut core, Key::Left);
     assert!(lists_folder(&commands, "/p"), "{commands:?}");
 }
+
+#[test]
+fn an_archive_inside_an_archive_is_unpacked_only_when_entered() {
+    if !has_library() {
+        return;
+    }
+    let shelf = shelf();
+    let archive = shelf.path().join("Holiday 2.cbz");
+    let unpacked = unpack::unpacked_path(&unpack::temp_dir(), &archive, "inner.zip");
+    assert_eq!(unpacked.file_name().unwrap(), "inner.zip");
+    // Listing and reading the outer archive unpacks nothing.
+    assert_eq!(
+        names(&folder::list_dirs(&archive, false).unwrap()),
+        ["chapter 2", "inner.zip"]
+    );
+    decode::decode_file(&archive.join("1.jpg"), &AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    assert!(!unpacked.exists());
+    // Entering it does, and its pictures show.
+    let inner = archive.join("inner.zip");
+    assert_eq!(
+        names(&folder::list_media(&inner, false).unwrap()),
+        ["x.jpg"]
+    );
+    assert!(unpacked.is_file());
+    assert_eq!(
+        unpack::locate(&inner.join("x.jpg")),
+        Ok(unpack::Place::Inside {
+            archive: unpacked.clone(),
+            inner: "x.jpg".to_owned(),
+        })
+    );
+    let image = decode::decode_file(&inner.join("x.jpg"), &AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    let plain = decode::decode_file(&fixture("sample.jpg"), &AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    assert_eq!(image, plain);
+    std::fs::remove_dir_all(unpacked.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn the_unpacked_copy_keeps_only_the_last_part_of_the_entry_name() {
+    let root = Path::new("/cache/tmp");
+    let path = unpack::unpacked_path(root, Path::new("/p/a.zip"), "deep/in/b.cbz");
+    assert_eq!(path.file_name().unwrap(), "b.cbz");
+    assert_eq!(path.parent().unwrap().parent(), Some(root));
+    // Another entry, another folder.
+    let other = unpack::unpacked_path(root, Path::new("/p/a.zip"), "other/b.cbz");
+    assert_ne!(path, other);
+}
+
+#[test]
+fn the_start_deletes_what_was_unpacked_more_than_a_day_ago() {
+    let root = tempfile::tempdir().unwrap();
+    let old = root.path().join("old");
+    let new = root.path().join("new");
+    for dir in [&old, &new] {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("clip.mp4"), b"x").unwrap();
+    }
+    let now = std::time::SystemTime::now();
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    std::fs::File::open(&old)
+        .unwrap()
+        .set_modified(now - day - std::time::Duration::from_secs(60))
+        .unwrap();
+    std::fs::File::open(&new)
+        .unwrap()
+        .set_modified(now - day + std::time::Duration::from_secs(60))
+        .unwrap();
+    unpack::clear_old(root.path(), now, unpack::KEPT);
+    assert!(!old.exists());
+    assert!(new.join("clip.mp4").is_file());
+    // A folder that is not there is nothing to clear.
+    unpack::clear_old(&root.path().join("missing"), now, unpack::KEPT);
+}
