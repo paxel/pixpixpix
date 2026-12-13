@@ -1257,6 +1257,27 @@ fn a_tile_on_its_way_to_the_trash_is_drawn_with_a_bin_until_it_is_there() {
 }
 
 #[test]
+fn u_draws_an_empty_frame_for_the_file_coming_back() {
+    let (mut h, scan) = overview_open();
+    overview_section(
+        &mut h,
+        scan.unwrap(),
+        "/p",
+        &["/p/a.jpg".into(), "/p/b.jpg".into()],
+    );
+    h.key_press(egui::Key::D);
+    h.run();
+    h.state_mut().core.handle(Event::Trashed {
+        path: PathBuf::from("/p/a.jpg"),
+        result: Ok(()),
+    });
+    h.run();
+    h.key_press(egui::Key::U);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "a.jpg, an empty frame until it is back");
+}
+
+#[test]
 fn u_while_the_file_is_on_its_way_draws_the_tile_coming_back() {
     let (mut h, scan) = overview_open();
     overview_section(

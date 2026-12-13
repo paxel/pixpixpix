@@ -1286,6 +1286,61 @@ fn u_while_the_file_is_on_its_way_keeps_the_tile_coming_back_until_it_is_back() 
 }
 
 #[test]
+fn u_shows_an_empty_frame_at_once_and_the_picture_once_the_file_is_back() {
+    let mut core = gallery_with_sections();
+    press(&mut core, Key::D);
+    core.handle(Event::Trashed {
+        path: p("b.jpg"),
+        result: Ok(()),
+    });
+    assert_eq!(tile_names(&core), ["a.jpg", "c.jpg", "1.jpg"]);
+    core.handle(Event::OverviewVisible(0..4));
+    let commands = press(&mut core, Key::U);
+    assert_eq!(commands, [Command::Restore(vec![p("b.jpg")])]);
+    // In its section and natural order, selected, and not decoded yet.
+    assert_eq!(tile_names(&core), ["a.jpg", "b.jpg", "c.jpg", "1.jpg"]);
+    assert_eq!(marked(&core, TrashMark::Restoring), ["b.jpg"]);
+    let open = overview(&core).unwrap();
+    assert_eq!(open.selected, Some(1));
+    assert_eq!(open.sections[0].tiles, 0..3);
+    assert_eq!(open.sections[1].tiles, 3..4);
+    // The frame has no file: nothing to trash or open.
+    assert!(press(&mut core, Key::D).is_empty());
+    assert!(press(&mut core, Key::Enter).is_empty());
+    let commands = core.handle(Event::Restored {
+        paths: vec![p("b.jpg")],
+        result: Ok(()),
+    });
+    assert_eq!(tile_names(&core), ["a.jpg", "b.jpg", "c.jpg", "1.jpg"]);
+    assert!(marked(&core, TrashMark::Restoring).is_empty());
+    assert_eq!(overview(&core).unwrap().selected, Some(1));
+    assert!(commands.iter().any(|c| matches!(
+        c,
+        Command::DecodeThumbnail { path, .. } if *path == p("b.jpg")
+    )));
+}
+
+#[test]
+fn a_failed_restore_takes_the_empty_frame_away_and_says_why() {
+    let mut core = gallery_with_sections();
+    press(&mut core, Key::D);
+    core.handle(Event::Trashed {
+        path: p("b.jpg"),
+        result: Ok(()),
+    });
+    press(&mut core, Key::U);
+    core.handle(Event::Restored {
+        paths: vec![p("b.jpg")],
+        result: Err("Cannot restore b.jpg: a file of that name is back there".to_owned()),
+    });
+    assert_eq!(tile_names(&core), ["a.jpg", "c.jpg", "1.jpg"]);
+    assert_eq!(
+        core.view().trash_error.as_deref(),
+        Some("Cannot restore b.jpg: a file of that name is back there")
+    );
+}
+
+#[test]
 fn a_file_coming_back_the_restore_fails_for_leaves_with_its_tile() {
     let mut core = gallery_with_sections();
     press(&mut core, Key::D);

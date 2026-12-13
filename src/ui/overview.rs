@@ -281,6 +281,16 @@ fn show_tile(
             );
             Some("error")
         }
+        // A file coming back from the trash: an empty frame until it is.
+        _ if tile.trash == Some(TrashMark::Restoring) => {
+            painter.rect_stroke(
+                area,
+                2.0,
+                egui::Stroke::new(1.0, PLACEHOLDER),
+                egui::StrokeKind::Inside,
+            );
+            None
+        }
         // A video without a first frame, libmpv missing perhaps, stays a
         // placeholder.
         _ => {
@@ -288,7 +298,9 @@ fn show_tile(
             None
         }
     };
-    let label = if tile.video {
+    let label = if tile.trash == Some(TrashMark::Restoring) {
+        None
+    } else if tile.video {
         paint_play(ui.painter(), marked.center(), side / 6.0);
         Some("video")
     } else if tile.motion == Some(MotionKind::LivePhoto) {
@@ -298,7 +310,12 @@ fn show_tile(
         label
     };
     if let Some(mark) = tile.trash {
-        paint_bin(ui.painter(), marked, mark == TrashMark::ComingBack);
+        paint_bin(
+            ui.painter(),
+            marked,
+            mark != TrashMark::Restoring,
+            mark == TrashMark::ComingBack,
+        );
     }
     if selected {
         ui.painter().rect_stroke(
@@ -320,6 +337,7 @@ fn show_tile(
     let text = match tile.trash {
         Some(TrashMark::Going) => format!("{text}, on its way to the trash"),
         Some(TrashMark::ComingBack) => format!("{text}, coming back from the trash"),
+        Some(TrashMark::Restoring) => format!("{text}, an empty frame until it is back"),
         None => text,
     };
     response.widget_info(|| {

@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.0.0]
 
+### Added
+- `u` in the overview shows an empty frame with a bin at once where the file comes back; the picture replaces it once the file is back ([pix-91](https://github.com/paxel/pixpixpix/issues/91)).
+
 ### Changed
 - `d` moves a file to the trash and `Shift+D` trashes a folder's files in the overview; `x` and `Shift+X` no longer do ([pix-163](https://github.com/paxel/pixpixpix/issues/163)).
 

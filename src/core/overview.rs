@@ -68,6 +68,9 @@ pub enum TrashMark {
     /// `u` came while the file was on its way: it goes back once it is in
     /// the trash, and the tile stays meanwhile.
     ComingBack,
+    /// `u` puts the file back from the trash: an empty frame holds its
+    /// place until it is back.
+    Restoring,
 }
 
 /// One file of the overview.
@@ -399,7 +402,11 @@ impl Core {
             let Some(tile) = overview.tiles.get(index) else {
                 break;
             };
-            if tile.thumbnail.is_some() || gallery.decoding.contains_key(&tile.path) {
+            // An empty frame's file is still in the trash.
+            if tile.thumbnail.is_some()
+                || gallery.decoding.contains_key(&tile.path)
+                || tile.trash == Some(TrashMark::Restoring)
+            {
                 continue;
             }
             gallery.decoding.insert(tile.path.clone(), index);
@@ -535,7 +542,8 @@ impl Core {
     pub(super) fn selected_path(&self) -> Option<PathBuf> {
         let overview = self.view.overview.as_ref()?;
         let tile = overview.tiles.get(overview.selected?)?;
-        Some(tile.path.clone())
+        // An empty frame has no file yet.
+        (tile.trash != Some(TrashMark::Restoring)).then(|| tile.path.clone())
     }
 
     /// A tile was clicked: it is selected and opened.
@@ -675,13 +683,42 @@ impl Core {
         }
     }
 
+    /// `u` puts `files` back from the trash: each gets an empty frame with
+    /// a bin at once where it comes back, a Live Photo one for photo and
+    /// MOV, and the first is selected.
+    pub(super) fn overview_restoring(&mut self, files: &[PathBuf]) {
+        let live = folder::live_photos(files);
+        let photos: Vec<&PathBuf> = files
+            .iter()
+            .filter(|p| !live.values().any(|mov| mov == *p))
+            .collect();
+        for photo in &photos {
+            if self.tile_of(photo).is_none() {
+                self.restore_tile(photo, live.get(*photo).cloned());
+                self.mark_tile(photo, Some(TrashMark::Restoring));
+            }
+        }
+        let first = photos.first().and_then(|first| self.tile_of(first));
+        if let (Some(index), Some(overview)) = (first, self.view.overview.as_mut()) {
+            overview.selected = Some(index);
+            overview.reveal = Some(Reveal::Tile(index));
+        }
+    }
+
+    /// Where the tile of `path` is in the open overview.
+    fn tile_of(&self, path: &Path) -> Option<usize> {
+        let overview = self.view.overview.as_ref()?;
+        overview.tiles.iter().position(|t| t.path == path)
+    }
+
     /// Whether the tile of `path` waits to come back from the trash.
     pub(super) fn coming_back(&self, path: &Path) -> bool {
         let overview = self.view.overview.as_ref().or(self.gallery.kept.as_ref());
         overview.is_some_and(|o| {
-            o.tiles
-                .iter()
-                .any(|t| t.path == path && t.trash == Some(TrashMark::ComingBack))
+            o.tiles.iter().any(|t| {
+                t.path == path
+                    && matches!(t.trash, Some(TrashMark::ComingBack | TrashMark::Restoring))
+            })
         })
     }
 

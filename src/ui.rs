@@ -642,10 +642,13 @@ fn paint_play(painter: &egui::Painter, center: egui::Pos2, radius: f32) {
     ));
 }
 
-/// A file on its way to the trash: the picture `rect` dimmed, a bin in its
-/// top right corner; coming `back`, the bin with an arrow up beside it.
-fn paint_bin(painter: &egui::Painter, rect: egui::Rect, back: bool) {
-    painter.rect_filled(rect, 0.0, BIN_DIM);
+/// A file between its place and the trash: the picture `rect` dimmed if
+/// `dim`, a bin in its top right corner; coming `back`, the bin with an
+/// arrow up beside it.
+fn paint_bin(painter: &egui::Painter, rect: egui::Rect, dim: bool, back: bool) {
+    if dim {
+        painter.rect_filled(rect, 0.0, BIN_DIM);
+    }
     let center = egui::pos2(rect.max.x - 16.0, rect.min.y + 16.0);
     painter.circle_filled(center, 13.0, ANIMATED_BADGE);
     let shift = if back { 3.0 } else { 0.0 };

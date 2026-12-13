@@ -4230,6 +4230,12 @@ impl Core {
             .filter(|f| self.trashing.contains(*f))
             .cloned()
             .collect();
+        let arrived: Vec<PathBuf> = files
+            .iter()
+            .filter(|f| !self.trashing.contains(*f))
+            .cloned()
+            .collect();
+        self.overview_restoring(&arrived);
         self.overview_coming_back(&on_the_way);
         self.undo_waiting = Some(files);
         self.undo_arrived()
