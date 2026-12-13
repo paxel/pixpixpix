@@ -94,7 +94,7 @@ fn s_opens_and_closes_the_settings_screen() {
             "L/R",
             "Enter",
             "C",
-            "Shift+C",
+            "Shift+C/X",
             "O",
             "I",
             "D",

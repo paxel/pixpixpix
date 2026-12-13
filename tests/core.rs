@@ -305,7 +305,7 @@ fn key_line_lists_the_image_view_keys() {
             "L/R",
             "Enter",
             "C",
-            "Shift+C",
+            "Shift+C/X",
             "O",
             "I",
             "D",

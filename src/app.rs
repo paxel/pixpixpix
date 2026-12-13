@@ -580,6 +580,15 @@ impl Worker {
                     }
                 });
             }
+            Command::CheckCollected(paths) => {
+                let paths = paths.clone();
+                self.run(move || {
+                    // Of a file inside an archive, the archive tells.
+                    let there = |path: &PathBuf| unpack::on_disk(path).is_some() || path.exists();
+                    let gone: Vec<PathBuf> = paths.into_iter().filter(|p| !there(p)).collect();
+                    (!gone.is_empty()).then_some(Event::CollectedGone(gone))
+                });
+            }
             Command::ScanSection { scan, dir, dots } => {
                 let (scan, dir, dots) = (*scan, dir.clone(), *dots);
                 // Unpacking the archive takes its time.
@@ -849,6 +858,7 @@ impl App {
                 | Command::FindMotion(_)
                 | Command::ScanOverview { .. }
                 | Command::ScanSection { .. }
+                | Command::CheckCollected(_)
                 | Command::CancelScan
                 | Command::DecodeThumbnail { .. }
                 | Command::CancelThumbnail(_)

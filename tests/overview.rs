@@ -130,8 +130,23 @@ const QUIT: &str = if cfg!(target_os = "macos") {
 };
 
 const GALLERY_KEYS: [&str; 17] = [
-    "Arrows", "Enter", "+/-", "C", "Shift+C", "L/R", "O", "D", "I", "N", "G", "Esc", "S", "F1",
-    "F", QUIT, "?",
+    "Arrows",
+    "Enter",
+    "+/-",
+    "C",
+    "Shift+C/X",
+    "L/R",
+    "O",
+    "D",
+    "I",
+    "N",
+    "G",
+    "Esc",
+    "S",
+    "F1",
+    "F",
+    QUIT,
+    "?",
 ];
 
 #[test]
@@ -997,7 +1012,10 @@ fn shift_c_copies_the_selected_file() {
     shift_c.shift = true;
     assert_eq!(
         core.handle(Event::Key(shift_c)),
-        [Command::CopyFile(p("b.jpg"))]
+        [
+            Command::CheckCollected(vec![p("b.jpg")]),
+            Command::CopyFile(p("b.jpg"))
+        ]
     );
 }
 

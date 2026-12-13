@@ -416,7 +416,7 @@ fn the_key_line_lists_the_keys_of_the_focused_area() {
             "L/R",
             "Enter",
             "C",
-            "Shift+C",
+            "Shift+C/X",
             "O",
             "I",
             "D",

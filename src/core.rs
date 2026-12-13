@@ -15,6 +15,7 @@ use crate::startup::NoFile;
 use crate::tracks::Kind;
 use crate::{associations, folder, unpack};
 
+mod collection;
 mod edits;
 mod info;
 mod overview;
@@ -26,6 +27,7 @@ pub use edits::{
 };
 use edits::{Dialog, Edits, Exporting};
 
+pub use collection::{Collected, Fate};
 use info::Info;
 pub use info::{DATE_FORMAT_ERROR, MetadataView};
 
@@ -329,6 +331,8 @@ pub enum Event {
     },
     /// The [`Command::ScanOverview`] with this number found every folder.
     OverviewScanned(u64),
+    /// These files of a [`Command::CheckCollected`] are gone from disk.
+    CollectedGone(Vec<PathBuf>),
     /// Which of the archives directly in `dir` are protected by a password,
     /// told before the [`Event::DirsListed`] of `dir`.
     ArchivesProtected {
@@ -565,6 +569,9 @@ pub enum Command {
         root: PathBuf,
         dots: bool,
     },
+    /// Look which of these collected files are gone from disk; answered by
+    /// an [`Event::CollectedGone`] if any is.
+    CheckCollected(Vec<PathBuf>),
     /// Scan the archive inside an archive `dir` like [`Command::ScanOverview`]
     /// scans its root, for the scan numbered `scan`; answered by one
     /// [`Event::SectionFilled`].
@@ -829,8 +836,8 @@ const IMAGE_VIEW_KEYS: &[KeyHint] = &[
         action: "copy picture",
     },
     KeyHint {
-        keys: "Shift+C",
-        action: "copy file",
+        keys: "Shift+C/X",
+        action: "collect to copy/move",
     },
     KeyHint {
         keys: "O",
@@ -1248,8 +1255,8 @@ const GALLERY_KEYS: &[KeyHint] = &[
         action: "copy picture",
     },
     KeyHint {
-        keys: "Shift+C",
-        action: "copy file",
+        keys: "Shift+C/X",
+        action: "collect to copy/move",
     },
     KeyHint {
         keys: "L/R",
@@ -1820,8 +1827,12 @@ pub struct View {
     pub export: Option<ExportView>,
     /// While the metadata view is open: the metadata of the current file.
     pub metadata: Option<MetadataView>,
-    /// What the last key did to the video, until the next key.
+    /// What the last key did to the video or the collection, until the
+    /// next key.
     pub note: Option<Note>,
+    /// The files collected to be copied or moved together, in the order
+    /// they were collected.
+    pub collection: Vec<Collected>,
     /// While movie mode shows the picture alone.
     pub show: Option<ShowView>,
     /// While the time to jump to in the video is asked for.
@@ -2106,6 +2117,7 @@ impl Core {
                 export: None,
                 metadata: None,
                 note: None,
+                collection: Vec::new(),
                 show: None,
                 jump: None,
                 blend: None,
@@ -2263,7 +2275,16 @@ impl Core {
                 Vec::new()
             }
             Event::RotationWritten { path, result } => self.rotation_written(path, result),
-            Event::Trashed { path, result } => self.trashed(&path, result),
+            Event::Trashed { path, result } => {
+                if result.is_ok() {
+                    self.uncollect_trashed(&path);
+                }
+                self.trashed(&path, result)
+            }
+            Event::CollectedGone(gone) => {
+                self.uncollect(&gone);
+                Vec::new()
+            }
             Event::Restored { paths, result } => self.restored(paths, result),
             Event::BinListed(result) => self.bin_listed(result),
             Event::BinRestored { file, result } => self.bin_restored(&file, result),
@@ -3693,10 +3714,15 @@ impl Core {
             }
             (Key::C, false) if key.shift && self.view.overview.is_some() => {
                 if self.view.focus == Focus::Image {
-                    self.copy_file()
+                    let mut commands = self.collect(Fate::Copy);
+                    commands.extend(self.copy_file());
+                    commands
                 } else {
                     Vec::new()
                 }
+            }
+            (Key::X, false) if key.shift && self.view.overview.is_some() => {
+                self.collect(Fate::Move)
             }
             _ if self.view.overview.is_some() && key.command => Vec::new(),
             _ if self.view.overview.is_some() => self.overview_key(key.key),
@@ -3759,7 +3785,14 @@ impl Core {
             }
             (_, true) => Vec::new(),
             (Key::Period, false) if key.shift && self.view.focus == Focus::Dirs => self.keep_dots(),
-            (Key::C, false) if key.shift && self.view.focus == Focus::Image => self.copy_file(),
+            (Key::C, false) if key.shift && self.view.focus == Focus::Image => {
+                let mut commands = self.collect(Fate::Copy);
+                commands.extend(self.copy_file());
+                commands
+            }
+            (Key::X, false) if key.shift && self.view.focus == Focus::Image => {
+                self.collect(Fate::Move)
+            }
             _ => match self.view.focus {
                 Focus::Dirs => self.dir_key(key.key),
                 Focus::Image => self.image_key(key.key),

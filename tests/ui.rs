@@ -932,9 +932,9 @@ fn c_reaches_the_core_and_the_outcome_shows_in_the_key_line() {
     let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
     h.run();
     h.get_by_label("C");
-    h.get_by_label("Shift+C");
+    h.get_by_label("Shift+C/X");
     h.get_by_label("copy picture");
-    h.get_by_label("copy file");
+    h.get_by_label("collect to copy/move");
     h.key_press(egui::Key::R);
     h.key_press(egui::Key::C);
     h.run();
@@ -2380,15 +2380,23 @@ fn a_clickable_key_under_the_pointer_shows_a_hand() {
 }
 
 #[test]
-fn copy_file_has_its_own_clickable_hint() {
+fn collecting_has_a_hint_with_a_clickable_key_for_each_mark() {
     let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg"]));
     h.run();
-    let rect = h.get_by_label("copy file").rect();
-    click_at(&mut h, rect.center());
+    h.get_by_label("collect to copy/move");
+    let rect = h.get_by_label("Shift+C/X").rect();
+    // The left end is `Shift+C`, the right end `X`.
+    click_at(&mut h, egui::pos2(rect.min.x + 3.0, rect.center().y));
     assert_eq!(
         h.state().commands.last(),
         Some(&Command::CopyFile(PathBuf::from("/p/a.jpg")))
     );
+    assert_eq!(h.state().core.view().collection.len(), 1);
+    // The note about it moved the key line.
+    let rect = h.get_by_label("Shift+C/X").rect();
+    click_at(&mut h, egui::pos2(rect.max.x - 3.0, rect.center().y));
+    let collection = &h.state().core.view().collection;
+    assert_eq!(collection[0].mark, pixpixpix::core::Fate::Move);
 }
 
 #[test]
