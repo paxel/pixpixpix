@@ -103,7 +103,13 @@ pub fn shrink(image: DecodedImage, max: u32) -> DecodedImage {
 pub fn decode_first_frame(path: &Path, cancel: &AtomicBool) -> Option<Result<FirstFrame, String>> {
     // A video is never read whole: mpv reads what its first frame needs.
     if folder::is_video(path) {
-        let result = video::first_frame(path, cancel)?;
+        // A video inside an archive plays from its copy in the temporary
+        // folder.
+        let real = match unpack::real(path) {
+            Ok(real) => real,
+            Err(error) => return Some(Err(error)),
+        };
+        let result = video::first_frame(&real, cancel)?;
         return Some(result.map(|image| FirstFrame {
             image,
             animated: false,

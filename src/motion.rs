@@ -11,6 +11,8 @@ use std::path::Path;
 
 use tempfile::NamedTempFile;
 
+use crate::unpack;
+
 /// The namespace an XMP segment starts with.
 const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 /// The most JPEG segments looked at before the image data.
@@ -26,10 +28,21 @@ const MAX_SEF_ENTRIES: u32 = 256;
 /// Where the video of the Motion Photo at `path` lies, in bytes; `None` for
 /// any other file.
 pub fn find(path: &Path) -> io::Result<Option<Range<u64>>> {
+    // A file inside an archive is looked at in memory.
+    if let Some(read) = unpack::read(path, &|| false) {
+        let bytes = read?.unwrap_or_default();
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        return find_in(&mut io::Cursor::new(bytes), len);
+    }
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
+    find_in(&mut file, len)
+}
+
+/// [`find`] in `file`, which is `len` bytes long.
+fn find_in<F: Read + Seek>(file: &mut F, len: u64) -> io::Result<Option<Range<u64>>> {
     let mut candidates = Vec::new();
-    if let Some(xmp) = xmp(&mut file)? {
+    if let Some(xmp) = xmp(file)? {
         let xmp = String::from_utf8_lossy(&xmp);
         if let Some(length) = container_video_length(&xmp) {
             candidates.push(length);
@@ -42,11 +55,11 @@ pub fn find(path: &Path) -> io::Result<Option<Range<u64>>> {
         .into_iter()
         .filter_map(|length| Some(len.checked_sub(length)?..len))
         .collect::<Vec<_>>();
-    if let Some(range) = samsung_video(&mut file, len)? {
+    if let Some(range) = samsung_video(file, len)? {
         found.push(range);
     }
     for range in found {
-        if starts_mp4(&mut file, &range)? {
+        if starts_mp4(file, &range)? {
             return Ok(Some(range));
         }
     }
@@ -75,7 +88,7 @@ pub fn extract(path: &Path, dir: &Path) -> Result<NamedTempFile, String> {
 }
 
 /// The XMP packet of a JPEG, found before its image data.
-fn xmp(file: &mut File) -> io::Result<Option<Vec<u8>>> {
+fn xmp<F: Read + Seek>(file: &mut F) -> io::Result<Option<Vec<u8>>> {
     let mut start = [0u8; 2];
     file.seek(SeekFrom::Start(0))?;
     if file.read_exact(&mut start).is_err() || start != [0xFF, 0xD8] {
@@ -132,7 +145,7 @@ fn number_after(text: &str, name: &str) -> Option<u64> {
 
 /// Where the video of Samsung's trailer lies: its directory at the end of the
 /// file points back at a block named `MotionPhoto_Data` that holds it.
-fn samsung_video(file: &mut File, len: u64) -> io::Result<Option<Range<u64>>> {
+fn samsung_video<F: Read + Seek>(file: &mut F, len: u64) -> io::Result<Option<Range<u64>>> {
     let Some(end) = read_at(file, len.checked_sub(8), 8)? else {
         return Ok(None);
     };
@@ -191,13 +204,17 @@ fn samsung_video(file: &mut File, len: u64) -> io::Result<Option<Range<u64>>> {
 }
 
 /// Whether an MP4 `ftyp` box starts the range.
-fn starts_mp4(file: &mut File, range: &Range<u64>) -> io::Result<bool> {
+fn starts_mp4<F: Read + Seek>(file: &mut F, range: &Range<u64>) -> io::Result<bool> {
     let head = read_at(file, Some(range.start), 8)?;
     Ok(head.is_some_and(|h| h.get(4..8) == Some(b"ftyp".as_slice())))
 }
 
 /// `len` bytes at `at`; `None` when they are not all in the file.
-fn read_at(file: &mut File, at: Option<u64>, len: usize) -> io::Result<Option<Vec<u8>>> {
+fn read_at<F: Read + Seek>(
+    file: &mut F,
+    at: Option<u64>,
+    len: usize,
+) -> io::Result<Option<Vec<u8>>> {
     let Some(at) = at else {
         return Ok(None);
     };

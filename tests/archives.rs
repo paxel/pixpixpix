@@ -10,7 +10,7 @@ use pixpixpix::core::{Command, Core, Event, Key, KeyPress, Notice, Points, SaveC
 use pixpixpix::decode::{self, DecodedImage};
 use pixpixpix::metadata::{Metadata, Strip};
 use pixpixpix::rotate::Rotation;
-use pixpixpix::{archive, folder, unpack};
+use pixpixpix::{archive, folder, motion, unpack};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -544,4 +544,86 @@ fn the_start_deletes_what_was_unpacked_more_than_a_day_ago() {
     assert!(new.join("clip.mp4").is_file());
     // A folder that is not there is nothing to clear.
     unpack::clear_old(&root.path().join("missing"), now, unpack::KEPT);
+}
+
+#[test]
+fn a_file_in_an_archive_is_handed_over_as_its_copy_in_the_temporary_folder() {
+    // A file on disk is handed over as it is.
+    assert_eq!(
+        unpack::real(&fixture("sample.jpg")),
+        Ok(fixture("sample.jpg"))
+    );
+    if !has_library() {
+        return;
+    }
+    let shelf = shelf();
+    let archive = shelf.path().join("Holiday 2.cbz");
+    let copy = unpack::real(&archive.join("clip.mp4")).unwrap();
+    assert_eq!(
+        copy,
+        unpack::unpacked_path(&unpack::temp_dir(), &archive, "clip.mp4")
+    );
+    // Under its own name, so the other app shows it.
+    assert_eq!(copy.file_name().unwrap(), "clip.mp4");
+    assert_eq!(
+        std::fs::read(&copy).unwrap(),
+        std::fs::read(fixture("clip.mp4")).unwrap()
+    );
+    // A second hand-over unpacks nothing new.
+    let written = std::fs::metadata(&copy).unwrap().modified().unwrap();
+    assert_eq!(unpack::real(&archive.join("clip.mp4")), Ok(copy.clone()));
+    assert_eq!(
+        std::fs::metadata(&copy).unwrap().modified().unwrap(),
+        written
+    );
+    // From a folder inside the archive, and what is not in it.
+    let inner = unpack::real(&archive.join("chapter 2").join("1.jpg")).unwrap();
+    assert_eq!(inner.file_name().unwrap(), "1.jpg");
+    assert_eq!(
+        unpack::real(&archive.join("nope.mp4")),
+        Err("nope.mp4 is not in the archive".to_owned())
+    );
+    for file in [copy, inner] {
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn a_motion_photo_in_an_archive_is_found_in_memory_and_its_video_copied_from_the_copy() {
+    if !has_library() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("motion.zip");
+    std::fs::copy(fixture("motion.zip"), &archive).unwrap();
+    let photo = archive.join("MVIMG_1.jpg");
+    let range = motion::find(&photo).unwrap().unwrap();
+    assert_eq!(range.end - range.start, 216);
+    assert_eq!(motion::find(&archive.join("plain.jpg")).unwrap(), None);
+    // Finding it unpacked nothing; playing it does.
+    let copy = unpack::unpacked_path(&unpack::temp_dir(), &archive, "MVIMG_1.jpg");
+    assert!(!copy.exists());
+    assert_eq!(unpack::real(&photo), Ok(copy.clone()));
+    let clip = motion::extract(&copy, dir.path()).unwrap();
+    let video = std::fs::read(clip.path()).unwrap();
+    assert_eq!(video.len(), 216);
+    assert_eq!(&video[4..8], b"ftyp");
+    std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_video_in_an_archive_shows_its_first_frame_or_says_why_not() {
+    if !has_library() {
+        return;
+    }
+    let shelf = shelf();
+    let archive = shelf.path().join("Holiday 2.cbz");
+    let video = archive.join("clip.mp4");
+    let copy = unpack::unpacked_path(&unpack::temp_dir(), &archive, "clip.mp4");
+    let frame = decode::decode_file(&video, &AtomicBool::new(false)).unwrap();
+    let plain = decode::decode_file(&fixture("clip.mp4"), &AtomicBool::new(false)).unwrap();
+    // With libmpv the frame of the copy, without it the same reason.
+    assert_eq!(frame, plain);
+    assert!(copy.is_file());
+    std::fs::remove_dir_all(copy.parent().unwrap()).unwrap();
 }

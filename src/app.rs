@@ -177,6 +177,21 @@ enum CopyJob {
     Text(String),
 }
 
+/// The metadata of the file at `path`, of a video with what mpv tells. A
+/// file inside an archive is read from its copy in the temporary folder,
+/// whose date is not the file's and is left out.
+fn read_metadata(path: &Path) -> Result<metadata::Metadata, String> {
+    let real = unpack::real(path)?;
+    let mut read = metadata::read(&real)?;
+    if real != path {
+        read.file.retain(|field| field.label != "Modified");
+    }
+    if folder::is_video(path) {
+        read.file.extend(video::info(&real));
+    }
+    Ok(read)
+}
+
 /// Why there is no settings file to read or write.
 const NO_CONFIG_DIR: &str = "No configuration directory found";
 
@@ -316,6 +331,12 @@ impl Worker {
                 let (path, app, earlier) = (path.clone(), app.clone(), earlier.clone());
                 // Asking the system for the default app takes a moment.
                 self.run(move || {
+                    // A file inside an archive is handed over as its copy
+                    // in the temporary folder.
+                    let path = match unpack::real(&path) {
+                        Ok(path) => path,
+                        Err(error) => return Some(Event::OpenFailed(error)),
+                    };
                     let exited = move |result: Result<(), String>| {
                         if let Err(message) = result {
                             // The app may already be gone; nothing to report to then.
@@ -479,7 +500,14 @@ impl Worker {
                     let _ = events.send(event);
                     ctx.request_repaint();
                 };
-                self.playback = Some(Playback::start(path.clone(), *muted, *paused, report));
+                // A file inside an archive plays from its copy in the
+                // temporary folder, unpacked when its first frame was read.
+                match unpack::real(path) {
+                    Ok(real) => {
+                        self.playback = Some(Playback::start(real, *muted, *paused, report));
+                    }
+                    Err(error) => report(Report::Failed(error)),
+                }
             }
             Command::PauseVideo => {
                 if let Some(playback) = &self.playback {
@@ -558,12 +586,7 @@ impl Worker {
             Command::ReadMetadata(path) => {
                 let path = path.clone();
                 self.run(move || {
-                    let mut result = metadata::read(&path);
-                    if let Ok(read) = &mut result
-                        && folder::is_video(&path)
-                    {
-                        read.file.extend(video::info(&path));
-                    }
+                    let result = read_metadata(&path);
                     Some(Event::MetadataRead { path, result })
                 });
             }
@@ -635,7 +658,11 @@ impl Worker {
                                 .and_then(|image| clipboard::turned(&image, rotation))
                                 .and_then(|image| clipboard.copy_pixels(&image))
                         }
-                        CopyJob::File(path) => clipboard.copy_file(&path),
+                        // Of a file inside an archive, the copy in the
+                        // temporary folder.
+                        CopyJob::File(path) => {
+                            unpack::real(&path).and_then(|path| clipboard.copy_file(&path))
+                        }
                         CopyJob::Export(image, rotation, shapes, area, export) => {
                             annotate::exported(&image, rotation, &shapes, area, &export)
                                 .and_then(|image| clipboard.copy_pixels(&image))
