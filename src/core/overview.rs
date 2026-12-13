@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 
 use super::{BinItem, BinPreview, Command, Core, Focus, Key, MotionKind, Notice, TrashSection};
 use crate::decode::DecodedImage;
-use crate::folder;
 use crate::rotate::Rotation;
 use crate::settings;
+use crate::{folder, unpack};
 
 /// How many thumbnails are decoded at once.
 const PARALLEL_THUMBNAILS: usize = 4;
@@ -611,7 +611,7 @@ impl Core {
         let Some(path) = self.selected_path() else {
             return Vec::new();
         };
-        if self.trashing.contains(&path) {
+        if self.trashing.contains(&path) || self.read_only(Some(path.clone())) {
             return Vec::new();
         }
         self.view.trash_error = None;
@@ -898,6 +898,9 @@ impl Core {
         let Some(path) = self.selected_path() else {
             return Vec::new();
         };
+        if self.read_only(Some(path.clone())) {
+            return Vec::new();
+        }
         self.view.rotation_error = None;
         if folder::is_video(&path) {
             self.view.rotation_error = Some(format!(
@@ -942,10 +945,12 @@ impl Core {
         else {
             return;
         };
-        self.view.trash_section = Some(TrashSection {
-            dir: section.dir.clone(),
-            count: section.tiles.len(),
-        });
+        let (dir, count) = (section.dir.clone(), section.tiles.len());
+        if unpack::is_archived(&dir) {
+            self.view.key_line.notice = Some(Notice::ReadOnly);
+            return;
+        }
+        self.view.trash_section = Some(TrashSection { dir, count });
     }
 
     /// The answer to [`Core::ask_trash_section`]: yes trashes the folder's

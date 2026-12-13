@@ -13,7 +13,7 @@ use crate::rotate::Rotation;
 use crate::settings::Settings;
 use crate::startup::NoFile;
 use crate::tracks::Kind;
-use crate::{associations, folder};
+use crate::{associations, folder, unpack};
 
 mod edits;
 mod info;
@@ -758,6 +758,8 @@ pub enum Notice {
     Copied,
     /// A file of the bin view is back where it came from.
     Restored,
+    /// The last key would have changed a file inside an archive.
+    ReadOnly,
 }
 
 /// The bottom line: the keys of the focused area and an optional notice.
@@ -2546,6 +2548,10 @@ impl Core {
                     key.action = "hide info";
                 }
             }
+            // Nothing changes files inside an archive.
+            if self.selected_path().is_some_and(|p| unpack::inside(&p)) {
+                keys.retain(|k| k.keys != "D" && k.keys != "L/R");
+            }
             self.view.key_line.keys = keys;
         } else if self.view.focus == Focus::Image && !self.covered() {
             let mut keys = focus_keys(Focus::Image, self.view.dir_column.is_some());
@@ -2561,6 +2567,12 @@ impl Core {
             if self.plays_video() {
                 let unsaved = self.has_unsaved();
                 keys.retain(|k| k.keys != "L/R" && (unsaved || k.keys != "Enter"));
+            }
+            // Nothing changes files inside an archive; turning the picture
+            // on screen does not.
+            if self.current.as_deref().is_some_and(unpack::inside) {
+                let unsaved = self.has_unsaved();
+                keys.retain(|k| k.keys != "D" && (unsaved || k.keys != "Enter"));
             }
             if self.has_unsaved() {
                 for key in keys.iter_mut().filter(|k| k.keys == "Enter") {
@@ -4236,6 +4248,9 @@ impl Core {
     /// files shows so and opens the dir column, focused. Nothing to trash
     /// before the folder is listed.
     fn trash(&mut self) -> Vec<Command> {
+        if self.read_only(self.current.clone()) {
+            return Vec::new();
+        }
         let (Some(path), Some(dir), Some(listing)) = (
             self.current.clone(),
             self.dir.clone(),
@@ -4429,6 +4444,16 @@ impl Core {
         (self.writing.as_ref() != Some(path) && !self.plays_video()).then_some(path)
     }
 
+    /// True when `path` lies inside an archive, where nothing changes files;
+    /// the key line then says so.
+    pub(super) fn read_only(&mut self, path: Option<PathBuf>) -> bool {
+        let inside = path.is_some_and(|path| unpack::inside(&path));
+        if inside {
+            self.view.key_line.notice = Some(Notice::ReadOnly);
+        }
+        inside
+    }
+
     /// Turns the image on screen only, keeping the image point in the middle
     /// of the viewport there.
     fn rotate(&mut self, turn: fn(Rotation) -> Rotation) {
@@ -4455,6 +4480,9 @@ impl Core {
         let Some(path) = self.rotatable().cloned() else {
             return Vec::new();
         };
+        if self.read_only(Some(path.clone())) {
+            return Vec::new();
+        }
         self.writing = Some(path.clone());
         self.view.rotation_error = None;
         vec![Command::WriteRotation {

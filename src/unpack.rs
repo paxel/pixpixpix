@@ -61,6 +61,18 @@ pub fn is_archived(dir: &Path) -> bool {
     archive::is_archive(dir) || inside(dir)
 }
 
+/// Where a new file made from `path` goes: next to `path`, or, when `path`
+/// lies inside an archive, next to the outermost archive, which is never
+/// written to. Going by the names alone.
+pub fn beside(path: &Path, name: &str) -> PathBuf {
+    let outermost = path
+        .ancestors()
+        .skip(1)
+        .filter(|dir| archive::is_archive(dir))
+        .last();
+    outermost.unwrap_or(path).with_file_name(name)
+}
+
 /// The archive file on disk that `path` is or lies in, if any.
 pub fn on_disk(path: &Path) -> Option<PathBuf> {
     let mut disk = PathBuf::new();

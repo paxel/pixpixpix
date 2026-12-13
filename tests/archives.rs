@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use pixpixpix::core::{Command, Core, Event, Key, KeyPress, Screen};
+use pixpixpix::core::{Command, Core, Event, Key, KeyPress, Notice, Points, SaveChoice, Screen};
 use pixpixpix::decode::{self, DecodedImage};
+use pixpixpix::metadata::{Metadata, Strip};
+use pixpixpix::rotate::Rotation;
 use pixpixpix::{archive, folder, unpack};
 
 fn fixture(name: &str) -> PathBuf {
@@ -207,4 +209,186 @@ fn an_archive_that_cannot_be_read_says_why_in_place_of_a_picture() {
         message.contains("Archives need libarchive, which was not found"),
         "{message}"
     );
+}
+
+/// Showing `/p/c.cbz/1.jpg` of the archive `/p/c.cbz` with `2.jpg` beside
+/// it, both decoded, the viewport the size of the picture.
+fn in_archive() -> Core {
+    let (mut core, _) = Core::start(Ok(PathBuf::from("/p/c.cbz/1.jpg")));
+    decoded(&mut core, "/p/c.cbz/1.jpg");
+    core.handle(Event::FirstFrameShown);
+    core.handle(Event::FolderListed {
+        dir: PathBuf::from("/p/c.cbz"),
+        result: Ok(vec![
+            PathBuf::from("/p/c.cbz/1.jpg"),
+            PathBuf::from("/p/c.cbz/2.jpg"),
+        ]),
+    });
+    decoded(&mut core, "/p/c.cbz/2.jpg");
+    core.handle(Event::Viewport(Points { x: 4.0, y: 2.0 }));
+    core
+}
+
+fn key_names(core: &Core) -> Vec<&'static str> {
+    core.view().key_line.keys.iter().map(|k| k.keys).collect()
+}
+
+fn refused(core: &Core) -> bool {
+    core.view().key_line.notice == Some(Notice::ReadOnly)
+}
+
+#[test]
+fn the_key_line_inside_an_archive_lists_no_key_that_changes_a_file() {
+    let core = in_archive();
+    let keys = key_names(&core);
+    assert!(!keys.contains(&"D"), "{keys:?}");
+    assert!(!keys.contains(&"Enter"), "{keys:?}");
+    // Looking is as everywhere: turning on screen, copying, the tools.
+    for key in ["L/R", "C", "P", "Left/Right"] {
+        assert!(keys.contains(&key), "{key} in {keys:?}");
+    }
+}
+
+#[test]
+fn trashing_inside_an_archive_is_refused_with_a_notice() {
+    let mut core = in_archive();
+    assert!(press(&mut core, Key::D).is_empty());
+    assert!(refused(&core));
+    assert!(shows(&core, "/p/c.cbz/1.jpg"));
+    assert_eq!(core.view().band.len(), 2);
+    // The next key takes the notice away.
+    press(&mut core, Key::Right);
+    assert!(!refused(&core));
+}
+
+#[test]
+fn a_turn_inside_an_archive_shows_on_screen_but_is_not_written() {
+    let mut core = in_archive();
+    press(&mut core, Key::R);
+    assert_eq!(core.view().rotation, Rotation::Right);
+    assert!(!refused(&core));
+    assert!(press(&mut core, Key::Enter).is_empty());
+    assert!(refused(&core));
+}
+
+#[test]
+fn the_date_and_the_exif_of_a_file_inside_an_archive_stay_as_they_are() {
+    let mut core = in_archive();
+    press(&mut core, Key::I);
+    core.handle(Event::MetadataRead {
+        path: PathBuf::from("/p/c.cbz/1.jpg"),
+        result: Ok(Metadata {
+            file: Vec::new(),
+            captured: Some("2019-06-07 08:09:10".to_owned()),
+            exif: Vec::new(),
+            has_exif: true,
+            has_location: true,
+        }),
+    });
+    let info = core.view().metadata.clone().unwrap();
+    assert!(!info.can_remove_exif);
+    assert!(!info.can_remove_location);
+    core.handle(Event::DateEdited("2021-12-24 18:30:00".into()));
+    assert!(core.handle(Event::DateEntered).is_empty());
+    assert!(refused(&core));
+    press(&mut core, Key::Left);
+    assert!(!refused(&core));
+    core.handle(Event::RemoveMetadata(Strip::AllExif));
+    assert!(refused(&core));
+    assert_eq!(core.view().save_dialog, None);
+}
+
+#[test]
+fn c_copies_a_picture_inside_an_archive() {
+    let mut core = in_archive();
+    let commands = press(&mut core, Key::C);
+    assert!(matches!(&commands[..], [Command::Copy { .. }]));
+}
+
+#[test]
+fn an_annotation_is_saved_as_a_new_file_next_to_the_archive() {
+    let mut core = in_archive();
+    press(&mut core, Key::P);
+    core.handle(Event::DrawStart(Points { x: 0.5, y: 0.5 }));
+    core.handle(Event::DrawMove(Points { x: 3.5, y: 1.5 }));
+    core.handle(Event::DrawEnd);
+    assert!(key_names(&core).contains(&"Enter"));
+    press(&mut core, Key::Enter);
+    let dialog = core.view().save_dialog.clone().unwrap();
+    assert_eq!(dialog.name, "1_edit.jpg");
+    assert_eq!(
+        dialog.overwrite_refused.as_deref(),
+        Some("nothing is written into an archive")
+    );
+    assert!(
+        core.handle(Event::SaveChoice(SaveChoice::Overwrite))
+            .is_empty()
+    );
+    let commands = core.handle(Event::SaveChoice(SaveChoice::SaveAsNew));
+    assert!(
+        matches!(
+            &commands[..],
+            [Command::SaveEdits { source, target, .. }]
+                if source == Path::new("/p/c.cbz/1.jpg") && target == Path::new("/p/1_edit.jpg")
+        ),
+        "{commands:?}"
+    );
+}
+
+#[test]
+fn a_new_file_goes_next_to_the_outermost_archive() {
+    assert_eq!(
+        unpack::beside(Path::new("/p/a.zip/in/b.cbz/1.jpg"), "x.png"),
+        Path::new("/p/x.png")
+    );
+    assert_eq!(
+        unpack::beside(Path::new("/p/1.jpg"), "x.png"),
+        Path::new("/p/x.png")
+    );
+}
+
+#[test]
+fn the_overview_refuses_trash_and_turns_on_a_tile_inside_an_archive() {
+    let (mut core, _) = Core::start(Ok(PathBuf::from("/p/a.jpg")));
+    decoded(&mut core, "/p/a.jpg");
+    core.handle(Event::FirstFrameShown);
+    core.handle(Event::FolderListed {
+        dir: PathBuf::from("/p"),
+        result: Ok(vec![PathBuf::from("/p/a.jpg")]),
+    });
+    let commands = press(&mut core, Key::G);
+    let scan = commands
+        .iter()
+        .find_map(|c| match c {
+            Command::ScanOverview { scan, .. } => Some(*scan),
+            _ => None,
+        })
+        .unwrap();
+    core.handle(Event::OverviewSection {
+        scan,
+        dir: PathBuf::from("/p"),
+        files: vec![PathBuf::from("/p/a.jpg")],
+    });
+    core.handle(Event::OverviewSection {
+        scan,
+        dir: PathBuf::from("/p/c.cbz"),
+        files: vec![PathBuf::from("/p/c.cbz/1.jpg")],
+    });
+    assert!(key_names(&core).contains(&"D"));
+    press(&mut core, Key::Right);
+    let keys = key_names(&core);
+    assert!(!keys.contains(&"D") && !keys.contains(&"L/R"), "{keys:?}");
+    assert!(!refused(&core));
+    for key in [Key::D, Key::L, Key::R] {
+        assert!(press(&mut core, key).is_empty(), "{key:?}");
+        assert!(refused(&core), "{key:?}");
+    }
+    let shift_d = KeyPress {
+        shift: true,
+        ..KeyPress::plain(Key::D)
+    };
+    assert!(core.handle(Event::Key(shift_d)).is_empty());
+    assert!(refused(&core));
+    assert_eq!(core.view().trash_section, None);
+    assert_eq!(core.view().overview.as_ref().unwrap().tiles.len(), 2);
 }

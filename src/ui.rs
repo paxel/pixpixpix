@@ -1603,6 +1603,7 @@ fn show_key_line(ui: &mut egui::Ui, view: &View, events: &mut Vec<Event>) {
                 Notice::LastImage => "last image",
                 Notice::Copied => "copied",
                 Notice::Restored => "restored",
+                Notice::ReadOnly => "read-only inside an archive",
             };
             ui.label(RichText::new(text).color(NOTICE_TEXT));
         }
