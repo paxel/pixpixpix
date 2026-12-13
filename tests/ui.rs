@@ -873,6 +873,24 @@ fn d_reaches_the_core_and_a_failure_shows_in_the_key_line() {
 }
 
 #[test]
+fn the_band_draws_the_bin_states_of_a_file() {
+    let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
+    h.run();
+    h.key_press(egui::Key::D);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "a.jpg, on its way to the trash");
+    h.key_press(egui::Key::U);
+    h.run();
+    h.get_by_role_and_label(Role::Button, "a.jpg, coming back from the trash");
+    h.state_mut().core.handle(Event::Trashed {
+        path: PathBuf::from("/p/a.jpg"),
+        result: Ok(()),
+    });
+    h.run();
+    h.get_by_role_and_label(Role::Button, "a.jpg, an empty frame until it is back");
+}
+
+#[test]
 fn c_reaches_the_core_and_the_outcome_shows_in_the_key_line() {
     let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
     h.run();

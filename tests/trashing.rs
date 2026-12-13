@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use pixpixpix::core::{Command, Core, Event, Focus, Key, KeyPress, Screen};
+use pixpixpix::core::{Command, Core, Event, Focus, Key, KeyPress, Screen, TrashMark};
 use pixpixpix::decode::DecodedImage;
 use pixpixpix::folder;
 use pixpixpix::rotate::Rotation;
@@ -66,6 +66,94 @@ fn band(core: &Core) -> Vec<String> {
         .collect()
 }
 
+/// The thumbs of the band between their place and the trash, with their mark.
+fn bins(core: &Core) -> Vec<(String, TrashMark)> {
+    core.view()
+        .band
+        .iter()
+        .filter_map(|t| Some((folder::file_name(&t.path), t.trash?)))
+        .collect()
+}
+
+#[test]
+fn the_band_keeps_the_trashed_file_with_a_bin_until_it_is_in_the_trash() {
+    let mut core = browsing("b.jpg", &["a.jpg", "b.jpg", "c.jpg"]);
+    press(&mut core, Key::D);
+    assert_eq!(core.view().screen, shown("c.jpg"));
+    assert_eq!(band(&core), ["a.jpg", "b.jpg", "c.jpg"]);
+    assert_eq!(bins(&core), [("b.jpg".to_owned(), TrashMark::Going)]);
+    // Its picture stays under the bin.
+    assert!(core.view().band[1].image.is_some());
+    trashed(&mut core, "b.jpg", Ok(()));
+    assert_eq!(band(&core), ["a.jpg", "c.jpg"]);
+    assert!(bins(&core).is_empty());
+}
+
+#[test]
+fn the_band_keys_step_over_a_thumb_with_a_bin() {
+    let mut core = browsing("b.jpg", &["a.jpg", "b.jpg", "c.jpg"]);
+    press(&mut core, Key::D);
+    press(&mut core, Key::B);
+    assert_eq!(core.view().band_highlight, Some(2));
+    press(&mut core, Key::Left);
+    assert_eq!(core.view().band_highlight, Some(0));
+    press(&mut core, Key::Right);
+    assert_eq!(core.view().band_highlight, Some(2));
+}
+
+#[test]
+fn u_shows_an_empty_frame_in_the_band_and_then_the_picture() {
+    let mut core = browsing("b.jpg", &["a.jpg", "b.jpg", "c.jpg"]);
+    press(&mut core, Key::D);
+    trashed(&mut core, "b.jpg", Ok(()));
+    let commands = press(&mut core, Key::U);
+    assert!(commands.contains(&Command::Restore(vec![p("b.jpg")])));
+    assert_eq!(band(&core), ["a.jpg", "b.jpg", "c.jpg"]);
+    assert_eq!(bins(&core), [("b.jpg".to_owned(), TrashMark::Restoring)]);
+    assert!(core.view().band[1].image.is_none());
+    core.handle(Event::Restored {
+        paths: vec![p("b.jpg")],
+        result: Ok(()),
+    });
+    listed(&mut core, &["a.jpg", "b.jpg", "c.jpg"]);
+    decoded(&mut core, "b.jpg");
+    assert_eq!(core.view().screen, shown("b.jpg"));
+    assert_eq!(band(&core), ["a.jpg", "b.jpg", "c.jpg"]);
+    assert!(bins(&core).is_empty());
+}
+
+#[test]
+fn a_failed_restore_takes_the_empty_frame_out_of_the_band() {
+    let mut core = browsing("b.jpg", &["a.jpg", "b.jpg", "c.jpg"]);
+    press(&mut core, Key::D);
+    trashed(&mut core, "b.jpg", Ok(()));
+    press(&mut core, Key::U);
+    core.handle(Event::Restored {
+        paths: vec![p("b.jpg")],
+        result: Err("Cannot restore b.jpg: no".to_owned()),
+    });
+    assert_eq!(band(&core), ["a.jpg", "c.jpg"]);
+    assert_eq!(
+        core.view().trash_error.as_deref(),
+        Some("Cannot restore b.jpg: no")
+    );
+}
+
+#[test]
+fn u_while_the_file_is_on_its_way_shows_it_coming_back_in_the_band() {
+    let mut core = browsing("b.jpg", &["a.jpg", "b.jpg", "c.jpg"]);
+    press(&mut core, Key::D);
+    assert!(
+        !press(&mut core, Key::U)
+            .iter()
+            .any(|c| matches!(c, Command::Restore(_)))
+    );
+    assert_eq!(bins(&core), [("b.jpg".to_owned(), TrashMark::ComingBack)]);
+    let commands = trashed(&mut core, "b.jpg", Ok(()));
+    assert!(commands.contains(&Command::Restore(vec![p("b.jpg")])));
+    assert_eq!(bins(&core), [("b.jpg".to_owned(), TrashMark::Restoring)]);
+}
+
 fn shown(name: &str) -> Screen {
     Screen::Image {
         path: p(name),
@@ -85,8 +173,9 @@ fn d_trashes_the_file_and_shows_the_next_at_once() {
     let mut core = browsing("b.jpg", &["a.jpg", "b.jpg", "c.jpg"]);
     assert_eq!(press(&mut core, Key::D), [Command::Trash(p("b.jpg"))]);
     assert_eq!(core.view().screen, shown("c.jpg"));
-    assert_eq!(band(&core), ["a.jpg", "c.jpg"]);
+    assert_eq!(band(&core), ["a.jpg", "b.jpg", "c.jpg"]);
     assert!(trashed(&mut core, "b.jpg", Ok(())).is_empty());
+    assert_eq!(band(&core), ["a.jpg", "c.jpg"]);
     assert_eq!(core.view().screen, shown("c.jpg"));
     assert_eq!(core.view().trash_error, None);
 }
@@ -148,14 +237,15 @@ fn a_failed_trash_shows_why_and_the_file_comes_back() {
         "a.jpg",
         Err("Cannot trash a.jpg: Permission denied".into()),
     );
-    assert_eq!(commands, [Command::Decode(p("a.jpg"))]);
+    // Its picture was kept for the band: nothing to decode again.
+    assert!(commands.is_empty());
     assert_eq!(
         core.view().trash_error.as_deref(),
         Some("Cannot trash a.jpg: Permission denied")
     );
     assert_eq!(core.view().screen, shown("b.jpg"));
-    decoded(&mut core, "a.jpg");
     assert_eq!(band(&core), ["a.jpg", "b.jpg"]);
+    assert!(bins(&core).is_empty());
     press(&mut core, Key::Left);
     assert_eq!(core.view().screen, shown("a.jpg"));
     assert_eq!(core.view().trash_error, None);
@@ -167,8 +257,8 @@ fn a_failed_trash_of_the_only_file_shows_it_again() {
     press(&mut core, Key::D);
     assert_eq!(core.view().screen, no_images());
     let commands = trashed(&mut core, "a.jpg", Err("Cannot trash a.jpg: busy".into()));
-    assert_eq!(commands, [Command::Decode(p("a.jpg"))]);
-    assert_eq!(core.view().screen, Screen::Loading { path: p("a.jpg") });
+    assert!(commands.is_empty());
+    assert_eq!(core.view().screen, shown("a.jpg"));
     assert_eq!(
         core.view().trash_error.as_deref(),
         Some("Cannot trash a.jpg: busy")
@@ -192,7 +282,8 @@ fn a_listing_taken_before_the_trash_does_not_bring_the_file_back() {
     let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
     press(&mut core, Key::D);
     assert!(listed(&mut core, &["a.jpg", "b.jpg"]).is_empty());
-    assert_eq!(band(&core), ["b.jpg"]);
+    assert_eq!(band(&core), ["a.jpg", "b.jpg"]);
+    assert_eq!(bins(&core), [("a.jpg".to_owned(), TrashMark::Going)]);
     press(&mut core, Key::Left);
     assert_eq!(core.view().screen, shown("b.jpg"));
 }

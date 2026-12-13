@@ -1480,6 +1480,9 @@ pub struct Thumb {
     pub video: bool,
     /// The file is a photo with a video of the moment.
     pub motion: Option<MotionKind>,
+    /// Between its place and the trash, if it is: shown with a bin, and no
+    /// file to go to.
+    pub trash: Option<TrashMark>,
 }
 
 /// The kind of a photo with a video of the moment.
@@ -1839,6 +1842,9 @@ pub struct Core {
     /// The trashing `u` asked to put back while some of its files were not
     /// in the trash yet; it goes back once they all are.
     undo_waiting: Option<Vec<PathBuf>>,
+    /// Files `u` asked the trash to put back and that are not reported back
+    /// yet.
+    restoring: BTreeSet<PathBuf>,
     /// Files whose last decode found an animation.
     animated: BTreeSet<PathBuf>,
     /// The animation of the current file, once the first frame is shown.
@@ -2077,6 +2083,7 @@ impl Core {
             trashing: BTreeSet::new(),
             trashed: Vec::new(),
             undo_waiting: None,
+            restoring: BTreeSet::new(),
             animated: BTreeSet::new(),
             animation: None,
             cat: None,
@@ -3336,9 +3343,9 @@ impl Core {
             .then(|| {
                 self.band_highlight
                     .as_ref()
-                    .and_then(|h| band.iter().position(|t| t.path == *h))
+                    .and_then(|h| band.iter().position(|t| t.path == *h && t.trash.is_none()))
                     .or_else(|| band.iter().position(|t| t.current))
-                    .or((!band.is_empty()).then_some(0))
+                    .or_else(|| band.iter().position(|t| t.trash.is_none()))
             })
             .flatten();
         self.band_highlight = index.and_then(|i| band.get(i)).map(|t| t.path.clone());
@@ -3751,12 +3758,17 @@ impl Core {
     /// hides the band as `b` does there, the shown file kept.
     fn band_key(&mut self, key: Key) -> Vec<Command> {
         let index = self.view.band_highlight;
+        // A thumb between its place and the trash has no file to go to.
+        let free = |i: &usize| self.view.band.get(*i).is_some_and(|t| t.trash.is_none());
         let target = match key {
-            Key::Left => index.and_then(|i| i.checked_sub(1)),
-            Key::Right => index.and_then(|i| i.checked_add(1)),
+            Key::Left => index.and_then(|i| (0..i).rev().find(free)),
+            Key::Right => {
+                index.and_then(|i| (i.saturating_add(1)..self.view.band.len()).find(free))
+            }
             Key::Enter => {
                 let path = index
                     .and_then(|i| self.view.band.get(i))
+                    .filter(|t| t.trash.is_none())
                     .map(|t| t.path.clone());
                 let commands = path.map(|p| self.show(p)).unwrap_or_default();
                 self.set_focus(Focus::Image);
@@ -4199,7 +4211,7 @@ impl Core {
                 Some(before) => format!("{before}\n{message}"),
                 None => message,
             });
-            return [commands, self.undo_arrived()].concat();
+            return [commands, self.undo_arrived(), self.refresh()].concat();
         }
         if let Some(files) = &mut self.all_files {
             files.retain(|f| f != path);
@@ -4212,6 +4224,8 @@ impl Core {
             commands.extend(self.folder_listed(&dir, Ok(files)));
         }
         commands.extend(self.undo_arrived());
+        // The band loses the thumb that waited there with its bin.
+        commands.extend(self.refresh());
         commands
     }
 
@@ -4238,7 +4252,10 @@ impl Core {
         self.overview_restoring(&arrived);
         self.overview_coming_back(&on_the_way);
         self.undo_waiting = Some(files);
-        self.undo_arrived()
+        let mut commands = self.undo_arrived();
+        // The band shows what is coming back.
+        commands.extend(self.refresh());
+        commands
     }
 
     /// Puts back the trashing `u` waits for once none of its files is on its
@@ -4249,7 +4266,10 @@ impl Core {
             .as_ref()
             .is_some_and(|files| files.iter().all(|f| !self.trashing.contains(f)));
         match self.undo_waiting.take_if(|_| arrived) {
-            Some(files) if !files.is_empty() => vec![Command::Restore(files)],
+            Some(files) if !files.is_empty() => {
+                self.restoring.extend(files.iter().cloned());
+                vec![Command::Restore(files)]
+            }
             _ => Vec::new(),
         }
     }
@@ -4257,9 +4277,15 @@ impl Core {
     /// Files are back from the trash: the first shows in its folder, which is
     /// read anew so it is back in navigation. A failure is shown.
     fn restored(&mut self, paths: Vec<PathBuf>, result: Result<(), String>) -> Vec<Command> {
+        for path in &paths {
+            self.restoring.remove(path);
+        }
         if let Err(message) = result {
             self.view.trash_error = Some(message);
-            return self.overview_not_back(&paths);
+            let mut commands = self.overview_not_back(&paths);
+            // The empty frame leaves the band.
+            commands.extend(self.refresh());
+            return commands;
         }
         let Some(first) = paths.first().cloned() else {
             return Vec::new();
@@ -4599,7 +4625,9 @@ impl Core {
     /// its missing neighbours are asked for.
     fn refresh(&mut self) -> Vec<Command> {
         let window = self.window();
-        self.cache.retain(|p, _| window.contains(p));
+        // A file on its way to the trash keeps its picture for the band.
+        self.cache
+            .retain(|p, _| window.contains(p) || self.trashing.contains(p));
         let (keep, cancel): (BTreeSet<PathBuf>, BTreeSet<PathBuf>) =
             std::mem::take(&mut self.decoding)
                 .into_iter()
@@ -4616,23 +4644,72 @@ impl Core {
                 }
             }
         }
-        self.band = window
-            .into_iter()
-            .map(|path| {
-                let cached = self.cache.get(&path);
-                Thumb {
-                    image: cached.and_then(|r| r.as_ref().ok()).cloned(),
-                    loading: cached.is_none(),
-                    current: self.current.as_ref() == Some(&path),
-                    path,
-                    animated: false,
-                    images: 1,
-                    video: false,
-                    motion: None,
-                }
-            })
-            .collect();
+        let thumb = |path: PathBuf, trash: Option<TrashMark>| {
+            let cached = self.cache.get(&path);
+            Thumb {
+                image: cached.and_then(|r| r.as_ref().ok()).cloned(),
+                loading: cached.is_none() && trash.is_none(),
+                current: self.current.as_ref() == Some(&path),
+                path,
+                animated: false,
+                images: 1,
+                video: false,
+                motion: None,
+                trash,
+            }
+        };
+        let mut band: Vec<Thumb> = window.into_iter().map(|p| thumb(p, None)).collect();
+        for (path, mark) in self.between(&band) {
+            let name = folder::file_name(&path);
+            let at = band
+                .iter()
+                .position(|t| folder::natural_cmp(&folder::file_name(&t.path), &name).is_gt())
+                .unwrap_or(band.len());
+            band.insert(at, thumb(path, Some(mark)));
+        }
+        self.band = band;
         commands
+    }
+
+    /// The files of the current folder between their place and the trash
+    /// that belong among the thumbs of `band`, each with its mark: on its
+    /// way, coming back once it has arrived, or an empty frame while the
+    /// trash puts it back. A Live Photo's MOV has no thumb of its own.
+    fn between(&self, band: &[Thumb]) -> Vec<(PathBuf, TrashMark)> {
+        let (Some(first), Some(last)) = (band.first(), band.last()) else {
+            return Vec::new();
+        };
+        let waiting = self.undo_waiting.as_deref().unwrap_or_default();
+        let going = self.trashing.iter().map(|path| {
+            let mark = if waiting.contains(path) {
+                TrashMark::ComingBack
+            } else {
+                TrashMark::Going
+            };
+            (path.clone(), mark)
+        });
+        let back = self
+            .restoring
+            .iter()
+            .map(|path| (path.clone(), TrashMark::Restoring));
+        let marked: Vec<(PathBuf, TrashMark)> = going.chain(back).collect();
+        let paths: Vec<PathBuf> = marked.iter().map(|(path, _)| path.clone()).collect();
+        let movs = folder::live_photos(&paths);
+        // The window reaches the folder's first or last file: nothing is cut
+        // off on that side.
+        let from_start = self.files.first() == Some(&first.path);
+        let to_end = self.files.last() == Some(&last.path);
+        let name = |path: &Path| folder::file_name(path);
+        marked
+            .into_iter()
+            .filter(|(path, _)| {
+                path.parent() == self.dir.as_deref()
+                    && !movs.values().any(|mov| mov == path)
+                    && !band.iter().any(|t| t.path == *path)
+                    && (from_start || folder::natural_cmp(&name(path), &name(&first.path)).is_gt())
+                    && (to_end || folder::natural_cmp(&name(path), &name(&last.path)).is_lt())
+            })
+            .collect()
     }
 }
 

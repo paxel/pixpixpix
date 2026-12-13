@@ -11,8 +11,8 @@ use egui::{Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 use crate::core::{
     About, BinPreview, Cat, DefaultRow, Defaults, DirColumn, EditsView, Event, ExportView, Focus,
     InnerImages, JUMP_FORMAT_ERROR, JumpView, Key, KeyHint, KeyPress, MetadataView, MotionKind,
-    Note, Notice, Points, Region, Screen, Thumb, Toggle, TrashSection, Video, VideoStep, View,
-    Zoom, unturned,
+    Note, Notice, Points, Region, Screen, Thumb, Toggle, TrashMark, TrashSection, Video, VideoStep,
+    View, Zoom, unturned,
 };
 use crate::decode::DecodedImage;
 use crate::folder;
@@ -570,6 +570,16 @@ fn show_band(
                 painter.rect_filled(rect, 2.0, PLACEHOLDER_TILE);
                 format!("{name} (loading)")
             }
+            // A file coming back from the trash: an empty frame until it is.
+            None if thumb.trash.is_some() => {
+                painter.rect_stroke(
+                    rect,
+                    2.0,
+                    egui::Stroke::new(1.0, PLACEHOLDER_TILE),
+                    egui::StrokeKind::Inside,
+                );
+                name
+            }
             None => {
                 painter.rect_filled(rect, 2.0, BROKEN_TILE);
                 painter.text(
@@ -582,6 +592,20 @@ fn show_band(
                 format!("{name} (error)")
             }
         };
+        let label = match thumb.trash {
+            Some(TrashMark::Going) => format!("{label}, on its way to the trash"),
+            Some(TrashMark::ComingBack) => format!("{label}, coming back from the trash"),
+            Some(TrashMark::Restoring) => format!("{label}, an empty frame until it is back"),
+            None => label,
+        };
+        if let Some(mark) = thumb.trash {
+            paint_bin(
+                &painter,
+                rect,
+                thumb.image.is_some(),
+                mark == TrashMark::ComingBack,
+            );
+        }
         if thumb.current {
             painter.rect_stroke(
                 rect.expand(2.0),
@@ -604,7 +628,7 @@ fn show_band(
         });
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_selected(highlighted));
-        if response.clicked() {
+        if response.clicked() && thumb.trash.is_none() {
             events.push(Event::Show(thumb.path.clone()));
         }
     }
