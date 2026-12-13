@@ -250,6 +250,81 @@ fn the_app_offers_every_supported_type_in_open_with_but_claims_no_default() {
     );
 }
 
+/// The uniform type identifier of an archive extension, and whether the app
+/// declares it itself.
+fn archive_uti(extension: &str) -> Option<(&'static str, bool)> {
+    Some(match extension {
+        "zip" => ("public.zip-archive", false),
+        "7z" => ("org.7-zip.7-zip-archive", true),
+        "rar" => ("com.rarlab.rar-archive", true),
+        "cbz" => ("public.cbz-archive", true),
+        "cbr" => ("public.cbr-archive", true),
+        _ => return None,
+    })
+}
+
+#[test]
+fn the_five_archive_types_are_offered_in_open_with_on_macos() {
+    let plist = fs::read_to_string("packaging/macos/Info.plist").unwrap();
+    let documents = section(
+        &plist,
+        "<key>CFBundleDocumentTypes</key>",
+        "<key>UTImportedTypeDeclarations</key>",
+    )
+    .unwrap();
+    let imported = section(&plist, "<key>UTImportedTypeDeclarations</key>", "</plist>").unwrap();
+    for extension in pixpixpix::archive::EXTENSIONS {
+        let (uti, declare) =
+            archive_uti(extension).unwrap_or_else(|| panic!("{extension} has no type"));
+        assert!(
+            documents.contains(&format!("<string>{uti}</string>")),
+            "{uti} not offered"
+        );
+        if declare {
+            assert!(imported.contains(&format!(
+                "<key>UTTypeIdentifier</key><string>{uti}</string>"
+            )));
+            assert!(imported.contains(&format!(
+                "<key>public.filename-extension</key><array><string>{extension}</string></array>"
+            )));
+        }
+    }
+}
+
+#[test]
+fn the_desktop_entry_offers_the_five_archive_types() {
+    let desktop = fs::read_to_string("packaging/linux/io.github.paxel.pixpixpix.desktop").unwrap();
+    let types = desktop
+        .lines()
+        .find_map(|line| line.strip_prefix("MimeType="))
+        .unwrap();
+    for wanted in [
+        "application/zip",
+        "application/vnd.comicbook+zip",
+        "application/x-7z-compressed",
+        "application/vnd.rar",
+        "application/vnd.comicbook-rar",
+    ] {
+        assert!(types.split(';').any(|t| t == wanted), "{wanted} missing");
+    }
+}
+
+#[test]
+fn the_default_apps_settings_offer_no_archive_type() {
+    for kind in pixpixpix::associations::TYPES {
+        for extension in kind.extensions {
+            assert!(
+                !pixpixpix::archive::EXTENSIONS.contains(extension),
+                "{} lists {extension}",
+                kind.name
+            );
+        }
+        for id in kind.mime.iter().chain(kind.uti) {
+            assert!(!id.contains("zip") && !id.contains("rar") && !id.contains("comicbook"));
+        }
+    }
+}
+
 /// What a run of the Flatpak install script did.
 struct Install {
     succeeded: bool,

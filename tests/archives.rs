@@ -10,7 +10,7 @@ use pixpixpix::core::{Command, Core, Event, Key, KeyPress, Notice, Points, SaveC
 use pixpixpix::decode::{self, DecodedImage};
 use pixpixpix::metadata::{Metadata, Strip};
 use pixpixpix::rotate::Rotation;
-use pixpixpix::{archive, folder, motion, thumbnails, unpack};
+use pixpixpix::{archive, folder, motion, startup, thumbnails, unpack};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -903,5 +903,38 @@ fn a_second_visit_shows_archive_thumbnails_without_unpacking_until_the_archive_c
         thumbnails::cache_path(shared.path(), &shelf.path().join("a.jpg"), 128)
             .unwrap()
             .is_file()
+    );
+}
+
+#[test]
+fn starting_on_an_archive_opens_its_first_picture() {
+    let shelf = shelf();
+    let archive = shelf.path().join("Holiday 2.cbz");
+    let start = startup::resolve(Some(Path::new("Holiday 2.cbz")), shelf.path());
+    if has_library() {
+        assert_eq!(start, Ok(archive.join("1.jpg")));
+    } else {
+        let none = start.unwrap_err();
+        assert_eq!(none.dir, archive);
+        assert!(
+            none.message
+                .contains("Archives need libarchive, which was not found"),
+            "{}",
+            none.message
+        );
+    }
+    // A folder named like an archive is a folder, a picture a picture.
+    std::fs::copy(
+        fixture("sample.jpg"),
+        shelf.path().join("folder.zip/in.jpg"),
+    )
+    .unwrap();
+    assert_eq!(
+        startup::resolve(Some(&shelf.path().join("folder.zip")), Path::new("/")),
+        Ok(shelf.path().join("folder.zip/in.jpg"))
+    );
+    assert_eq!(
+        startup::resolve(Some(&shelf.path().join("a.jpg")), Path::new("/")),
+        Ok(shelf.path().join("a.jpg"))
     );
 }
