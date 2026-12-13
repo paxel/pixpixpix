@@ -95,7 +95,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libturbojpeg libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libmpv2
+            libturbojpeg libheif1 libheif-plugin-libde265 libheif-plugin-dav1d libmpv2 libarchive13t64
       - run: cargo fmt --check
       - name: Clippy on shipped code
         run: cargo clippy --locked --all-features -- -D warnings

@@ -2,6 +2,7 @@
 
 pub mod annotate;
 pub mod app;
+pub mod archive;
 pub mod associations;
 pub mod awake;
 pub mod clipboard;
