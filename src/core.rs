@@ -1748,6 +1748,8 @@ pub struct View {
     pub rotation_error: Option<String>,
     /// Why the last file could not be moved to the trash.
     pub trash_error: Option<String>,
+    /// Quitting waits for the files on their way to or from the trash.
+    pub finishing_trash: bool,
     /// Why the last `c` could not put the image on the clipboard.
     pub copy_error: Option<String>,
     /// While the main area plays an animation: when its next frame is due,
@@ -2044,6 +2046,7 @@ impl Core {
                 rotation: Rotation::None,
                 rotation_error: None,
                 trash_error: None,
+                finishing_trash: false,
                 copy_error: None,
                 next_frame_in: None,
                 cat: None,
@@ -2139,8 +2142,30 @@ impl Core {
         commands.extend(self.sync_show());
         commands.extend(self.sync_awake());
         commands.extend(self.sync_info());
+        // The quit that waited for the trash: the last move is reported.
+        if self.view.finishing_trash && !self.moving() {
+            self.view.finishing_trash = false;
+            commands.push(Command::Quit);
+        }
         self.publish();
         commands
+    }
+
+    /// Whether files are on their way to or from the trash.
+    fn moving(&self) -> bool {
+        !self.trashing.is_empty() || self.undo_waiting.is_some() || !self.restoring.is_empty()
+    }
+
+    /// `Ctrl`+`q` or the window's close button: quits, after the files on
+    /// their way to or from the trash have arrived; asked again meanwhile,
+    /// at once.
+    fn quit(&mut self) -> Vec<Command> {
+        if self.view.finishing_trash || !self.moving() {
+            return vec![Command::Quit];
+        }
+        self.view.finishing_trash = true;
+        // A click on the close button would close the window now.
+        vec![Command::KeepOpen]
     }
 
     fn dispatch(&mut self, event: Event) -> Vec<Command> {
@@ -2348,8 +2373,9 @@ impl Core {
             }
             Event::OpenTile(index) => self.open_tile(index),
             Event::ThumbnailWheel { larger } => self.wheel_thumbnails(larger),
-            // Without unsaved edits the window just closes.
-            Event::CloseRequested => vec![Command::Quit],
+            // Without unsaved edits the window just closes, once the trash
+            // is done.
+            Event::CloseRequested => self.quit(),
             Event::DrawStart(at) => {
                 self.draw_start(at);
                 Vec::new()
@@ -2900,7 +2926,7 @@ impl Core {
     /// The keys of the slideshow; every other key does nothing there.
     fn slides_key(&mut self, key: KeyPress) -> Vec<Command> {
         let commands = match (key.key, key.command) {
-            (Key::Q, true) => vec![Command::Quit],
+            (Key::Q, true) => self.quit(),
             (Key::Escape, false) => self.leave_show(),
             (Key::F, false) if key.shift => self.leave_show(),
             (Key::Space, false) => {
@@ -3017,7 +3043,7 @@ impl Core {
     /// The keys of movie mode; every other key does nothing there.
     fn film_key(&mut self, key: KeyPress) -> Vec<Command> {
         let commands = match (key.key, key.command) {
-            (Key::Q, true) => vec![Command::Quit],
+            (Key::Q, true) => self.quit(),
             (Key::Escape, false) => self.leave_show(),
             (Key::F, false) if key.shift => self.leave_show(),
             (Key::Space, false) => self.toggle_play(),
@@ -3454,7 +3480,7 @@ impl Core {
         // The field of the time to jump to takes every key but quit.
         if self.view.jump.is_some() {
             return match (key.key, key.command) {
-                (Key::Q, true) => vec![Command::Quit],
+                (Key::Q, true) => self.quit(),
                 (Key::Enter, false) => self.jump(),
                 (Key::Escape, false) => {
                     self.view.jump = None;
@@ -3470,7 +3496,7 @@ impl Core {
         }
         if self.view.trash_section.is_some() {
             return match (key.key, key.command) {
-                (Key::Q, true) => vec![Command::Quit],
+                (Key::Q, true) => self.quit(),
                 (Key::Enter, false) => self.answer_trash_section(true),
                 (Key::Escape, false) => self.answer_trash_section(false),
                 _ => Vec::new(),
@@ -3478,7 +3504,7 @@ impl Core {
         }
         if self.view.about.is_some() && !self.view.settings_open {
             return match (key.key, key.command) {
-                (Key::Q, true) => vec![Command::Quit],
+                (Key::Q, true) => self.quit(),
                 (Key::Escape | Key::F1, false) => {
                     self.close_about();
                     Vec::new()
@@ -3488,7 +3514,7 @@ impl Core {
         }
         if self.view.settings_open {
             match (key.key, key.command) {
-                (Key::Q, true) => return vec![Command::Quit],
+                (Key::Q, true) => return self.quit(),
                 (Key::Escape | Key::F1, false) if self.view.about.is_some() => self.close_about(),
                 (Key::F1, false) => return self.open_about(),
                 (Key::S | Key::Escape, false) => {
@@ -3502,7 +3528,7 @@ impl Core {
             return Vec::new();
         }
         match (key.key, key.command) {
-            (Key::Q, true) => vec![Command::Quit],
+            (Key::Q, true) => self.quit(),
             (Key::S, false) => self.open_settings(),
             (Key::F1, false) => self.open_about(),
             (Key::F, false) if key.shift => self.enter_show(),

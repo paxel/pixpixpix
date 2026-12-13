@@ -66,6 +66,61 @@ fn band(core: &Core) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn quitting_waits_for_the_trash_and_closes_once_the_last_move_is_reported() {
+    let mut core = browsing("a.jpg", &["a.jpg", "b.jpg", "c.jpg"]);
+    press(&mut core, Key::D);
+    press(&mut core, Key::D);
+    let quit = Event::Key(KeyPress {
+        command: true,
+        ..KeyPress::plain(Key::Q)
+    });
+    assert_eq!(core.handle(quit), [Command::KeepOpen]);
+    assert!(core.view().finishing_trash);
+    // The UI goes on meanwhile, and the first report does not close yet.
+    assert!(!trashed(&mut core, "a.jpg", Ok(())).contains(&Command::Quit));
+    assert!(core.view().finishing_trash);
+    assert!(trashed(&mut core, "b.jpg", Ok(())).contains(&Command::Quit));
+}
+
+#[test]
+fn a_second_quit_while_the_trash_is_busy_quits_at_once() {
+    let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
+    press(&mut core, Key::D);
+    assert_eq!(core.handle(Event::CloseRequested), [Command::KeepOpen]);
+    let quit = Event::Key(KeyPress {
+        command: true,
+        ..KeyPress::plain(Key::Q)
+    });
+    assert_eq!(core.handle(quit), [Command::Quit]);
+}
+
+#[test]
+fn quitting_waits_for_a_file_coming_back_too() {
+    let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
+    press(&mut core, Key::D);
+    trashed(&mut core, "a.jpg", Ok(()));
+    press(&mut core, Key::U);
+    assert_eq!(core.handle(Event::CloseRequested), [Command::KeepOpen]);
+    let commands = core.handle(Event::Restored {
+        paths: vec![p("a.jpg")],
+        result: Ok(()),
+    });
+    assert!(commands.contains(&Command::Quit));
+}
+
+#[test]
+fn quitting_without_moves_on_their_way_is_immediate() {
+    let mut core = browsing("a.jpg", &["a.jpg", "b.jpg"]);
+    assert_eq!(core.handle(Event::CloseRequested), [Command::Quit]);
+    let quit = Event::Key(KeyPress {
+        command: true,
+        ..KeyPress::plain(Key::Q)
+    });
+    assert_eq!(core.handle(quit), [Command::Quit]);
+    assert!(!core.view().finishing_trash);
+}
+
 /// The thumbs of the band between their place and the trash, with their mark.
 fn bins(core: &Core) -> Vec<(String, TrashMark)> {
     core.view()

@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - `u` in the overview shows an empty frame with a bin at once where the file comes back; the picture replaces it once the file is back ([pix-91](https://github.com/paxel/pixpixpix/issues/91)).
 - In the image view the band keeps a trashed file with a bin until it is in the trash, and `u` shows an empty frame with a bin there until the file is back ([pix-93](https://github.com/paxel/pixpixpix/issues/93)).
+- Quitting while files are on their way to or from the trash shows "Finishing the trash…" and closes once they have arrived; a second `Ctrl+Q` quits at once ([pix-94](https://github.com/paxel/pixpixpix/issues/94)).
 
 ### Changed
 - `d` moves a file to the trash and `Shift+D` trashes a folder's files in the overview; `x` and `Shift+X` no longer do ([pix-163](https://github.com/paxel/pixpixpix/issues/163)).

@@ -873,6 +873,17 @@ fn d_reaches_the_core_and_a_failure_shows_in_the_key_line() {
 }
 
 #[test]
+fn quitting_while_the_trash_is_busy_says_so() {
+    let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
+    h.run();
+    h.key_press(egui::Key::D);
+    h.run();
+    h.state_mut().core.handle(Event::CloseRequested);
+    h.run();
+    h.get_by_label("Finishing the trash…");
+}
+
+#[test]
 fn the_band_draws_the_bin_states_of_a_file() {
     let mut h = harness(browsing("/p/a.jpg", &["/p/a.jpg", "/p/b.jpg"]));
     h.run();

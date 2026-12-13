@@ -330,6 +330,9 @@ pub fn show(ui: &mut egui::Ui, view: &View, textures: &mut Textures) -> Vec<Even
     if let Some(asked) = &view.trash_section {
         show_trash_section(ui.ctx(), asked, &mut events);
     }
+    if view.finishing_trash {
+        show_finishing_trash(ui.ctx());
+    }
     if let Some(about) = &view.about {
         show_about(ui.ctx(), about, &mut events);
     } else if view.settings_open {
@@ -1133,6 +1136,20 @@ fn show_bin_preview(ui: &mut egui::Ui, preview: &BinPreview, textures: &mut Text
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
         }
     }
+}
+
+/// Quitting waits for the trash: says so in the middle of the window, which
+/// stays usable.
+fn show_finishing_trash(ctx: &egui::Context) {
+    egui::Area::new(egui::Id::unique("finishing the trash"))
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .order(egui::Order::Foreground)
+        .interactable(false)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.label(RichText::new("Finishing the trash…").color(TEXT).size(18.0));
+            });
+        });
 }
 
 /// The question before `Shift`+`d` trashes every file of a folder.
