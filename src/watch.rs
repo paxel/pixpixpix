@@ -8,7 +8,7 @@ use std::time::Duration;
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::folder;
+use crate::{folder, unpack};
 
 /// How long the folder must stay quiet before it is listed again, so a copy of
 /// many files gives one listing, not hundreds.
@@ -36,8 +36,11 @@ pub fn watch(
         }
     })
     .map_err(|e| e.to_string())?;
+    // An archive is a file: the folder it lies in tells when it changes.
+    let archive = unpack::on_disk(dir);
+    let watched = archive.as_deref().and_then(Path::parent).unwrap_or(dir);
     watcher
-        .watch(dir, RecursiveMode::NonRecursive)
+        .watch(watched, RecursiveMode::NonRecursive)
         .map_err(|e| e.to_string())?;
     let dir = dir.to_path_buf();
     std::thread::spawn(move || {

@@ -13,7 +13,7 @@ use image::codecs::webp::WebPDecoder;
 use image::{AnimationDecoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 
 use crate::heif::{self, Heif};
-use crate::{folder, multi, video};
+use crate::{folder, multi, unpack, video};
 
 /// Decoded RGBA pixels, shared cheaply between the core and the UI.
 #[derive(Clone, PartialEq, Eq)]
@@ -274,6 +274,10 @@ fn skip_blocks(bytes: &[u8], mut at: usize) -> Option<usize> {
 
 /// The whole file, or `None` when cancelled while reading.
 fn read(path: &Path, cancelled: &impl Fn() -> bool) -> std::io::Result<Option<Vec<u8>>> {
+    // A file inside an archive is unpacked into memory.
+    if let Some(read) = unpack::read(path, cancelled) {
+        return read;
+    }
     let mut file = File::open(path)?;
     let mut bytes = Vec::new();
     loop {

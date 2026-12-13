@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.0.0]
 
 ### Added
+- ZIP, CBZ, 7z, RAR and CBR archives show as folders in the dir column, in a colour of their own; entering one steps through its pictures like a folder's. They are read through libarchive, which the About page lists ([pix-80](https://github.com/paxel/pixpixpix/issues/80), [pix-79](https://github.com/paxel/pixpixpix/issues/79)).
 - `u` in the overview shows an empty frame with a bin at once where the file comes back; the picture replaces it once the file is back ([pix-91](https://github.com/paxel/pixpixpix/issues/91)).
 - In the image view the band keeps a trashed file with a bin until it is in the trash, and `u` shows an empty frame with a bin there until the file is back ([pix-93](https://github.com/paxel/pixpixpix/issues/93)).
 - Quitting while files are on their way to or from the trash shows "Finishing the trash…" and closes once they have arrived; a second `Ctrl+Q` quits at once ([pix-94](https://github.com/paxel/pixpixpix/issues/94)).

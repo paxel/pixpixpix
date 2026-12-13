@@ -7,6 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{self, AtomicBool};
 
+use crate::{archive, unpack};
+
 /// Extensions of the image formats pixpixpix opens, lower case.
 pub const IMAGE_EXTENSIONS: &[&str] = &[
     "jpg", "jpeg", "jpe", "png", "gif", "webp", "bmp", "tif", "tiff", "mpo",
@@ -159,8 +161,12 @@ pub fn is_dot(path: &Path) -> bool {
 }
 
 /// The media files directly in `dir`, in natural order. Dot files are skipped
-/// unless `dots` is set.
+/// unless `dots` is set. An archive, and a folder inside one, is listed like
+/// a folder on disk.
 pub fn list_media(dir: &Path, dots: bool) -> io::Result<Vec<PathBuf>> {
+    if let Some(listed) = unpack::list_media(dir, dots) {
+        return listed;
+    }
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -177,13 +183,20 @@ pub fn list_media(dir: &Path, dots: bool) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// The subfolders directly in `dir`, in natural order. Dot folders are skipped
-/// unless `dots` is set; symlinks to folders count as folders.
+/// The subfolders directly in `dir`, in natural order, the archives in it
+/// among them. Dot folders are skipped unless `dots` is set; symlinks to
+/// folders count as folders. An archive, and a folder inside one, is listed
+/// like a folder on disk.
 pub fn list_dirs(dir: &Path, dots: bool) -> io::Result<Vec<PathBuf>> {
+    if let Some(listed) = unpack::list_dirs(dir, dots) {
+        return listed;
+    }
     let mut dirs = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let path = entry?.path();
-        if (dots || !is_dot(&path)) && path.is_dir() {
+        if (dots || !is_dot(&path))
+            && (path.is_dir() || (archive::is_archive(&path) && path.is_file()))
+        {
             dirs.push(path);
         }
     }

@@ -15,10 +15,10 @@ use crate::core::{
     View, Zoom, unturned,
 };
 use crate::decode::DecodedImage;
-use crate::folder;
 use crate::metadata::Strip;
 use crate::rotate::Rotation;
 use crate::settings::{self, Settings};
+use crate::{archive, folder};
 
 mod overview;
 mod tools;
@@ -28,6 +28,8 @@ const TEXT: Color32 = Color32::from_rgb(0xe8, 0xe8, 0xea);
 const ERROR_TEXT: Color32 = Color32::from_rgb(0xff, 0xb4, 0xa8);
 const DIM_TEXT: Color32 = Color32::from_rgb(0x9a, 0x9a, 0xa0);
 const NOTICE_TEXT: Color32 = Color32::from_rgb(0xff, 0xd5, 0x80);
+/// An archive among the folders.
+const ARCHIVE_TEXT: Color32 = Color32::from_rgb(0x9a, 0xd8, 0xb0);
 const CURRENT_MARK: Color32 = Color32::from_rgb(0xff, 0xd5, 0x80);
 /// The highlighted thumb while the band has the focus, around the current mark.
 const BAND_HIGHLIGHT: Color32 = Color32::from_rgb(0x7c, 0xc4, 0xff);
@@ -807,6 +809,12 @@ fn show_dir_column(ui: &mut egui::Ui, column: &DirColumn, focused: bool, events:
             }
             for (index, dir) in column.dirs.iter().enumerate() {
                 let name = folder_name(dir);
+                // An archive shows in a colour of its own.
+                let text = if archive::is_archive(dir) {
+                    ARCHIVE_TEXT
+                } else {
+                    TEXT
+                };
                 let highlighted = column.highlight == Some(index);
                 let size = egui::vec2(ui.available_width(), row_height);
                 let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -817,13 +825,13 @@ fn show_dir_column(ui: &mut egui::Ui, column: &DirColumn, focused: bool, events:
                     }
                     (true, false) => {
                         ui.painter().rect_filled(rect, 3.0, HIGHLIGHT_UNFOCUSED);
-                        TEXT
+                        text
                     }
                     (false, _) => {
                         if response.hovered() {
                             ui.painter().rect_filled(rect, 3.0, HIGHLIGHT_UNFOCUSED);
                         }
-                        TEXT
+                        text
                     }
                 };
                 ui.painter().text(
@@ -833,8 +841,13 @@ fn show_dir_column(ui: &mut egui::Ui, column: &DirColumn, focused: bool, events:
                     font.clone(),
                     fg,
                 );
+                let label = if archive::is_archive(dir) {
+                    format!("{name} (archive)")
+                } else {
+                    name.clone()
+                };
                 response.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Button, true, highlighted, name.clone())
+                    egui::WidgetInfo::selected(egui::Role::Button, true, highlighted, label.clone())
                 });
                 if response.double_clicked() {
                     events.push(Event::FolderDoubleClicked(dir.clone()));

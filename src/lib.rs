@@ -32,6 +32,7 @@ pub mod tracks;
 pub mod trash;
 pub mod turbojpeg;
 pub mod ui;
+pub mod unpack;
 pub mod video;
 pub mod watch;
 

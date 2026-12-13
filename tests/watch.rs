@@ -96,3 +96,21 @@ fn dropping_the_watcher_stops_the_listings() {
     fs::write(dir.path().join("a.jpg"), b"x").unwrap();
     assert!(listings.recv_timeout(Duration::from_millis(600)).is_err());
 }
+
+#[test]
+fn a_changed_archive_is_listed_again() {
+    if pixpixpix::archive::load(pixpixpix::archive::LIBRARY_NAMES).is_err() {
+        return;
+    }
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("comic.cbz");
+    fs::copy(fixtures.join("comic.cbz"), &archive).unwrap();
+    assert_eq!(folder::list_media(&archive, true).unwrap().len(), 4);
+    let (_watcher, listings) = watching(&archive).unwrap();
+    fs::copy(fixtures.join("protected.zip"), &archive).unwrap();
+    assert_eq!(
+        next_listing(&listings),
+        Some(["secret.jpg"].map(String::from).to_vec())
+    );
+}

@@ -345,6 +345,22 @@ fn column_open() -> Harness<'static, State> {
     h
 }
 
+#[test]
+fn an_archive_shows_among_the_folders_with_its_full_file_name() {
+    let mut h = column_open();
+    h.state_mut().core.handle(Event::DirsListed {
+        dir: PathBuf::from("/"),
+        result: Ok(vec![
+            PathBuf::from("/Holiday.cbz"),
+            PathBuf::from("/p"),
+            PathBuf::from("/q"),
+        ]),
+    });
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Holiday.cbz (archive)");
+    h.get_by_role_and_label(Role::Button, "q");
+}
+
 fn folder_toggled(h: &Harness<'_, State>, name: &str) -> Option<Toggled> {
     h.get_by_role_and_label(Role::Button, name)
         .accesskit_node()
