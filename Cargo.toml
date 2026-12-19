@@ -44,9 +44,9 @@ missing_safety_doc = "deny"
 [dependencies]
 crc32fast = "1.5"
 directories = "6"
-eframe = { version = "0.37", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
-egui = "0.37"
-epaint_default_fonts = "0.37"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+egui = "0.38"
+epaint_default_fonts = "0.38"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 image-webp = "0.2"
 jiff = "1.0"
@@ -74,7 +74,7 @@ objc2-core-services = { version = "0.3", default-features = false, features = ["
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-services", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSData", "NSError", "NSFileManager", "NSNotification", "NSObject", "NSString", "NSURL"] }
 
 [dev-dependencies]
-egui_kittest = "0.37"
+egui_kittest = "0.38"
 
 [profile.release]
 lto = "thin"
