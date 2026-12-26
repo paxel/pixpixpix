@@ -61,8 +61,8 @@ Flatpak installer, which now refuse anything but HTTPS. Five are accepted, per f
 2027-01-24, when it ends by itself.
 
 **Required checks.** The ruleset on `summer` requires the shared Rust gate, the OSV gate,
-SonarQube Cloud, the two own lanes and both CodeQL analyses. Dependabot's pull requests need
-`SQ_TOKEN` among the Dependabot secrets for the SonarQube Cloud check.
+SonarQube Cloud, the two own lanes and both CodeQL analyses. The SonarQube Cloud job needs no
+stored token since gates 1.8.0 ([gate-1072](https://github.com/paxel/gates/issues/107)).
 
 ## Consequences
 
