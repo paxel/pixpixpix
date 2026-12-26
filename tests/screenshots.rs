@@ -162,10 +162,9 @@ impl Shot {
                     let ImageData::Color(image) = delta.image;
                     match (delta.pos, self.gpu.get_mut(&id)) {
                         (Some([x0, y0]), Some(texture)) => {
-                            for y in 0..image.size[1] {
-                                for x in 0..image.size[0] {
-                                    let to = (y0 + y) * texture.size[0] + x0 + x;
-                                    texture.pixels[to] = image.pixels[y * image.size[0] + x];
+                            for y in 0..image.height() {
+                                for x in 0..image.width() {
+                                    texture[(x0 + x, y0 + y)] = image[(x, y)];
                                 }
                             }
                         }
@@ -293,17 +292,13 @@ fn fill_triangle(
 
 /// The texture at `uv`, bilinear and clamped to its edges, premultiplied.
 fn sample(texture: &ColorImage, uv: Pos2) -> [f32; 4] {
-    let [w, h] = texture.size;
+    let [w, h] = texture.resolution();
     let x = (uv.x * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
     let y = (uv.y * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
     let (x0, y0) = (x.floor() as usize, y.floor() as usize);
     let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
     let (fx, fy) = (x - x0 as f32, y - y0 as f32);
-    let at = |x: usize, y: usize| {
-        texture.pixels[y * w + x]
-            .to_array()
-            .map(|c| f32::from(c) / 255.0)
-    };
+    let at = |x: usize, y: usize| texture[(x, y)].to_array().map(|c| f32::from(c) / 255.0);
     let (p00, p10, p01, p11) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
     std::array::from_fn(|i| {
         let top = p00[i] * (1.0 - fx) + p10[i] * fx;
